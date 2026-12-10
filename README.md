@@ -1,6 +1,6 @@
 # lacing-ui
 
-React/TypeScript frontend for [lacing](https://github.com/thorwhalen/lacing) — a
+React/TypeScript frontend for [lacing](https://github.com/reeleehq/lacing) — a
 standoff, interval-keyed annotation system for time-based media.
 
 ## Quick start

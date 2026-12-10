@@ -41,7 +41,7 @@ jobs:
       - name: Check out lacing schema artifacts
         uses: actions/checkout@v4
         with:
-          repository: thorwhalen/lacing
+          repository: reeleehq/lacing
           ref: ${{ steps.lacing-version.outputs.version }}
           path: lacing-checkout
           sparse-checkout: lacing/schema
