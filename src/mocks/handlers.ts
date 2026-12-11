@@ -42,6 +42,22 @@ function annotationEtag(ann: Annotation): string {
   return blakeishHash(JSON.stringify(ann));
 }
 
+// The fields PATCH /annotations/{id} accepts: the server's AnnotationPatch,
+// which forbids any other (lacing#217). A null value means "leave it".
+const PATCHABLE_FIELDS = new Set(['tier', 'reference', 'body', 'body_schema_uri', 'confidence']);
+
+/** The patch's non-null fields, or an error message if the server would refuse it. */
+function patchUpdates(patch: unknown): Partial<Annotation> | string {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+    return 'the patch must be a JSON object';
+  }
+  const unknown = Object.keys(patch).filter((key) => !PATCHABLE_FIELDS.has(key));
+  if (unknown.length > 0) return `fields not allowed in a patch: ${unknown.join(', ')}`;
+  return Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== null),
+  ) as Partial<Annotation>;
+}
+
 export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] } = {}) {
   const store = freshStore();
   for (const a of seed.annotations ?? []) store.annotations.set(a.id, a);
@@ -62,6 +78,9 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     http.post('/api/annotations', async ({ request }) => {
       const incoming = (await request.json()) as Partial<Annotation>;
       const id = incoming.id ?? crypto.randomUUID();
+      if (store.annotations.has(id)) {
+        return HttpResponse.json({ detail: `annotation ${id} already exists` }, { status: 409 });
+      }
       const candidate = { ...incoming, id } as Annotation;
       const parsed = annotationSchema.safeParse(candidate);
       if (!parsed.success) {
@@ -81,6 +100,12 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     }),
 
     http.patch('/api/annotations/:id', async ({ params, request }) => {
+      // The server validates the body before anything else, so a bad patch is a
+      // 422 even for an id that does not exist.
+      const updates = patchUpdates(await request.json());
+      if (typeof updates === 'string') {
+        return HttpResponse.json({ detail: updates }, { status: 422 });
+      }
       const id = String(params.id);
       const ann = store.annotations.get(id);
       if (!ann) return HttpResponse.json({ detail: 'not found' }, { status: 404 });
@@ -95,8 +120,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
           { status: 412 },
         );
       }
-      const patch = (await request.json()) as Partial<Annotation>;
-      const merged = { ...ann, ...patch, id } as Annotation;
+      const merged = { ...ann, ...updates, id } as Annotation;
       const parsed = annotationSchema.safeParse(merged);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
@@ -135,9 +159,15 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     }),
 
     http.delete('/api/tiers/:name', ({ params }) => {
-      if (!store.tiers.delete(String(params.name))) {
-        return HttpResponse.json({ detail: 'not found' }, { status: 404 });
+      // As the server: a tier still in use is refused, an absent one is "deleted".
+      const name = String(params.name);
+      const inUse =
+        Array.from(store.annotations.values()).some((a) => a.tier === name) ||
+        Array.from(store.tiers.values()).some((t) => t.parent === name);
+      if (inUse) {
+        return HttpResponse.json({ detail: `tier ${name} is in use` }, { status: 409 });
       }
+      store.tiers.delete(name);
       return new HttpResponse(null, { status: 204 });
     }),
 
