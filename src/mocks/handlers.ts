@@ -43,16 +43,18 @@ function annotationEtag(ann: Annotation): string {
   return blakeishHash(JSON.stringify(ann));
 }
 
-// What PATCH /annotations/{id} accepts: the server's AnnotationPatch, which
-// forbids any other field (lacing#217). A null value means "leave it".
-const patchShape = annotationSchema.shape;
+// What PATCH /annotations/{id} accepts before anything else: the server's
+// AnnotationPatch, its fields and their JSON types, no other field (lacing#217).
+// A null value means "leave it". The VALUES (a confidence in [0, 1], a schema
+// URI's form, a reference's shape) are checked later, after If-Match, on the
+// merged annotation, as the server's `_patched` does.
 const annotationPatchSchema = z
   .object({
-    tier: patchShape.tier.nullable().optional(),
-    reference: patchShape.reference.nullable().optional(),
-    body: patchShape.body.nullable().optional(),
-    body_schema_uri: patchShape.body_schema_uri.nullable().optional(),
-    confidence: patchShape.confidence,
+    tier: z.string().nullable().optional(),
+    reference: z.record(z.string(), z.unknown()).nullable().optional(),
+    body: z.record(z.string(), z.unknown()).nullable().optional(),
+    body_schema_uri: z.string().nullable().optional(),
+    confidence: z.number().nullable().optional(),
   })
   .strict();
 
@@ -142,13 +144,13 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
           { status: 412 },
         );
       }
-      const refused = unknownTier(store, updates.tier);
-      if (refused) return refused;
       const merged = { ...ann, ...updates, id } as Annotation;
       const parsed = annotationSchema.safeParse(merged);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
       }
+      const refused = unknownTier(store, parsed.data.tier);
+      if (refused) return refused;
       store.annotations.set(id, parsed.data);
       return HttpResponse.json(parsed.data, {
         headers: { ETag: annotationEtag(parsed.data) },

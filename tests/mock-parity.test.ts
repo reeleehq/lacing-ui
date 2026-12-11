@@ -46,6 +46,15 @@ describe('the mock refuses what the server refuses', () => {
     }
     expect((await patch(MISSING, { colour: 'red' })).status).toBe(422); // body first
     expect((await patch(MISSING, { tier: 5 })).status).toBe(422); // types too
+    // Values are checked after the lookup and If-Match, as the server does.
+    expect((await patch(MISSING, { confidence: 2 })).status).toBe(404);
+    const stale = await fetch(`${ORIGIN}/api/annotations/${A1}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'if-match': '"stale"' },
+      body: JSON.stringify({ confidence: 2 }),
+    });
+    expect(stale.status).toBe(412);
+    expect((await patch(A1, { confidence: 2 })).status).toBe(422);
   });
 
   it('applies the accepted fields and ignores nulls', async () => {

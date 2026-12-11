@@ -190,8 +190,15 @@ describe('single deletes are undoable', () => {
     const deleteTier = async (name: string) =>
       (await registry.execute('lacing.tiers.delete', { name }, { source: 'test' })).success;
     useUiStore.getState().setSelection({ kind: 'tier', name: 'phonemes' });
-    expect(await deleteTier('phonemes')).toBe(false);
-    expect((await fetch('/api/tiers/phonemes', { method: 'DELETE' })).status).toBe(409);
+    const refused = await registry.execute(
+      'lacing.tiers.delete',
+      { name: 'phonemes' },
+      { source: 'test' },
+    );
+    expect(refused.success).toBe(false);
+    expect(String(refused.message)).toMatch(/409|in use/);
+    const kept = (await (await fetch('/api/tiers')).json()) as Tier[];
+    expect(kept.map((t) => t.name)).toContain('phonemes');
     useUiStore.getState().setSelection({ kind: 'tier', name: 'notes' });
     expect(await deleteTier('notes')).toBe(true);
     expect(getUndoOffers().current()?.message).toBe('Tier notes deleted');

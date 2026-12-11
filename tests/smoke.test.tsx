@@ -1,7 +1,7 @@
 import App from '@/App';
 import { makeHandlers } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -22,6 +22,7 @@ describe('App smoke', () => {
     await userEvent.click(screen.getByRole('button', { name: /create/i }));
 
     await waitFor(() => expect(screen.queryByText(/none yet/)).not.toBeInTheDocument());
-    expect(screen.getAllByText(/words/).length).toBeGreaterThan(1); // the tier and its annotation
+    const list = screen.getByRole('list', { name: 'Annotation list' });
+    expect(within(list).getByText(/words/)).toBeInTheDocument();
   });
 });
