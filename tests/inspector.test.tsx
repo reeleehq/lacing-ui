@@ -94,7 +94,12 @@ describe('Inspector', () => {
 
   it('Save is disabled until the form is dirty; an edit + Save round-trips', async () => {
     const a = ann('22222222-2222-4222-8222-222222222222');
-    server.use(...makeHandlers({ annotations: [a] }));
+    server.use(
+      ...makeHandlers({
+        annotations: [a],
+        tiers: [{ name: 'phonemes', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
     const user = userEvent.setup();
     render(<App />);
 

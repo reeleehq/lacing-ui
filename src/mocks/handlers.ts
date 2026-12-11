@@ -16,6 +16,7 @@
 import { type Tier, tierSchema } from '@/domain/collections';
 import { type Annotation, annotationSchema } from '@/domain/envelope';
 import { http, HttpResponse } from 'msw';
+import { z } from 'zod';
 
 interface Store {
   annotations: Map<string, Annotation>;
@@ -42,10 +43,46 @@ function annotationEtag(ann: Annotation): string {
   return blakeishHash(JSON.stringify(ann));
 }
 
+// What PATCH /annotations/{id} accepts before anything else: the server's
+// AnnotationPatch, its fields and their JSON types, no other field (lacing#217).
+// A null value means "leave it". The VALUES (a confidence in [0, 1], a schema
+// URI's form, a reference's shape) are checked later, after If-Match, on the
+// merged annotation, as the server's `_patched` does.
+const annotationPatchSchema = z
+  .object({
+    tier: z.string().nullable().optional(),
+    reference: z.record(z.string(), z.unknown()).nullable().optional(),
+    body: z.record(z.string(), z.unknown()).nullable().optional(),
+    body_schema_uri: z.string().nullable().optional(),
+    confidence: z.number().nullable().optional(),
+  })
+  .strict();
+
+/** The patch's non-null fields, or the server's 422 message for it. */
+function patchUpdates(patch: unknown): Partial<Annotation> | string {
+  const parsed = annotationPatchSchema.safeParse(patch);
+  if (!parsed.success) return parsed.error.message;
+  return Object.fromEntries(
+    Object.entries(parsed.data).filter(([, value]) => value !== null),
+  ) as Partial<Annotation>;
+}
+
+/** The server's refusal of an annotation on a tier it does not hold (a foreign key). */
+function unknownTier(store: Store, tier: string | undefined) {
+  if (tier === undefined || store.tiers.has(tier)) return undefined;
+  return HttpResponse.json({ detail: `store refused: no tier ${tier}` }, { status: 422 });
+}
+
 export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] } = {}) {
   const store = freshStore();
   for (const a of seed.annotations ?? []) store.annotations.set(a.id, a);
   for (const t of seed.tiers ?? []) store.tiers.set(t.name, t);
+  // A server holds no annotation on a tier it lacks: a seed's tiers are registered.
+  for (const a of seed.annotations ?? []) {
+    if (!store.tiers.has(a.tier)) {
+      store.tiers.set(a.tier, { name: a.tier, stereotype: 'NONE', parent: null, metadata: {} });
+    }
+  }
 
   return [
     http.get('/api/health', () => HttpResponse.json({ ok: true, backend: 'msw' })),
@@ -63,10 +100,16 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
       const incoming = (await request.json()) as Partial<Annotation>;
       const id = incoming.id ?? crypto.randomUUID();
       const candidate = { ...incoming, id } as Annotation;
+      // As the server: the body is validated first, then a taken id, then the tier.
       const parsed = annotationSchema.safeParse(candidate);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
       }
+      if (store.annotations.has(id)) {
+        return HttpResponse.json({ detail: `annotation ${id} already exists` }, { status: 409 });
+      }
+      const refused = unknownTier(store, parsed.data.tier);
+      if (refused) return refused;
       store.annotations.set(parsed.data.id, parsed.data);
       return HttpResponse.json(parsed.data, {
         status: 201,
@@ -81,6 +124,12 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     }),
 
     http.patch('/api/annotations/:id', async ({ params, request }) => {
+      // The server validates the body before anything else, so a bad patch is a
+      // 422 even for an id that does not exist.
+      const updates = patchUpdates(await request.json());
+      if (typeof updates === 'string') {
+        return HttpResponse.json({ detail: updates }, { status: 422 });
+      }
       const id = String(params.id);
       const ann = store.annotations.get(id);
       if (!ann) return HttpResponse.json({ detail: 'not found' }, { status: 404 });
@@ -95,12 +144,13 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
           { status: 412 },
         );
       }
-      const patch = (await request.json()) as Partial<Annotation>;
-      const merged = { ...ann, ...patch, id } as Annotation;
+      const merged = { ...ann, ...updates, id } as Annotation;
       const parsed = annotationSchema.safeParse(merged);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
       }
+      const refused = unknownTier(store, parsed.data.tier);
+      if (refused) return refused;
       store.annotations.set(id, parsed.data);
       return HttpResponse.json(parsed.data, {
         headers: { ETag: annotationEtag(parsed.data) },
@@ -135,9 +185,16 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     }),
 
     http.delete('/api/tiers/:name', ({ params }) => {
-      if (!store.tiers.delete(String(params.name))) {
-        return HttpResponse.json({ detail: 'not found' }, { status: 404 });
+      // As the server: a tier still in use is refused, an absent one is "deleted".
+      const name = String(params.name);
+      if (!store.tiers.has(name)) return new HttpResponse(null, { status: 204 });
+      const inUse =
+        Array.from(store.annotations.values()).some((a) => a.tier === name) ||
+        Array.from(store.tiers.values()).some((t) => t.parent === name);
+      if (inUse) {
+        return HttpResponse.json({ detail: `tier ${name} is in use` }, { status: 409 });
       }
+      store.tiers.delete(name);
       return new HttpResponse(null, { status: 204 });
     }),
 

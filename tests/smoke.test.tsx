@@ -1,7 +1,7 @@
 import App from '@/App';
 import { makeHandlers } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -9,14 +9,20 @@ afterEach(() => server.resetHandlers());
 
 describe('App smoke', () => {
   it('renders, lists empty, creates an annotation through MSW', async () => {
-    server.use(...makeHandlers());
+    // The server holds an annotation only on a tier it has (lacing#217).
+    server.use(
+      ...makeHandlers({
+        tiers: [{ name: 'words', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
     render(<App />);
     expect(screen.getByText('lacing')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/none yet/)).toBeInTheDocument());
 
     await userEvent.click(screen.getByRole('button', { name: /create/i }));
 
-    await waitFor(() => expect(screen.getByText(/words/)).toBeInTheDocument());
-    expect(screen.queryByText(/none yet/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/none yet/)).not.toBeInTheDocument());
+    const list = screen.getByRole('list', { name: 'Annotation list' });
+    expect(within(list).getByText(/words/)).toBeInTheDocument();
   });
 });

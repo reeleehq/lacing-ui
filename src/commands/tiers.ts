@@ -39,12 +39,13 @@ export const deleteTierCmd = defineCommand({
   id: 'lacing.tiers.delete',
   label: 'Delete tier',
   category: 'Tiers',
-  description: 'Remove a tier. Annotations on this tier remain but are orphaned.',
+  description:
+    'Remove a tier nothing uses. The server refuses one that still holds annotations or child tiers.',
   schema: z.object({ name: z.string() }),
   when: 'selection.kind === "tier"',
   execute: async ({ name }) => {
-    // One Undo re-creates the tier as it was (its annotations were never touched). The server
-    // has no DELETE /tiers/{name} yet, so today this answers its refusal and offers no Undo.
+    // One Undo re-creates the tier as it was. The server refuses a tier still in use (409),
+    // and then this answers its refusal and offers no Undo.
     const tier = await tiersProvider.getOne(name);
     const out = await undoable<{ tier?: typeof tier }>({
       context: 'delete-work',

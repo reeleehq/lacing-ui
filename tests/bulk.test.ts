@@ -178,7 +178,7 @@ describe('single deletes are undoable', () => {
   });
 
   it('lift and tier delete offer Undo instead of deleting for good', async () => {
-    server.use(...makeHandlers(seed()));
+    server.use(...makeHandlers({ ...seed(), tiers: [...seed().tiers, tier('notes')] }));
     useUiStore.getState().setSelection({ kind: 'annotation', id: B });
     expect(
       (await registry.execute('lacing.timeline.lift', { id: B }, { source: 'test' })).success,
@@ -186,14 +186,24 @@ describe('single deletes are undoable', () => {
     expect(await byId(B)).toBeUndefined();
     await getUndoOffers().undo();
     expect(await byId(B)).toBeDefined();
+    // Only a tier nothing uses can go: the server refuses one with annotations.
+    const deleteTier = async (name: string) =>
+      (await registry.execute('lacing.tiers.delete', { name }, { source: 'test' })).success;
     useUiStore.getState().setSelection({ kind: 'tier', name: 'phonemes' });
-    expect(
-      (await registry.execute('lacing.tiers.delete', { name: 'phonemes' }, { source: 'test' }))
-        .success,
-    ).toBe(true);
-    expect(getUndoOffers().current()?.message).toBe('Tier phonemes deleted');
+    const refused = await registry.execute(
+      'lacing.tiers.delete',
+      { name: 'phonemes' },
+      { source: 'test' },
+    );
+    expect(refused.success).toBe(false);
+    expect(String(refused.message)).toMatch(/409|in use/);
+    const kept = (await (await fetch('/api/tiers')).json()) as Tier[];
+    expect(kept.map((t) => t.name)).toContain('phonemes');
+    useUiStore.getState().setSelection({ kind: 'tier', name: 'notes' });
+    expect(await deleteTier('notes')).toBe(true);
+    expect(getUndoOffers().current()?.message).toBe('Tier notes deleted');
     await getUndoOffers().undo();
     const tiers = (await (await fetch('/api/tiers')).json()) as Tier[];
-    expect(tiers.map((t) => t.name)).toContain('phonemes');
+    expect(tiers.map((t) => t.name)).toContain('notes');
   });
 });
