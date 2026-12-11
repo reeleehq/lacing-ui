@@ -189,7 +189,9 @@ describe('single deletes are undoable', () => {
     // Only a tier nothing uses can go: the server refuses one with annotations.
     const deleteTier = async (name: string) =>
       (await registry.execute('lacing.tiers.delete', { name }, { source: 'test' })).success;
+    useUiStore.getState().setSelection({ kind: 'tier', name: 'phonemes' });
     expect(await deleteTier('phonemes')).toBe(false);
+    expect((await fetch('/api/tiers/phonemes', { method: 'DELETE' })).status).toBe(409);
     useUiStore.getState().setSelection({ kind: 'tier', name: 'notes' });
     expect(await deleteTier('notes')).toBe(true);
     expect(getUndoOffers().current()?.message).toBe('Tier notes deleted');

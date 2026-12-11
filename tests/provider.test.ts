@@ -64,7 +64,11 @@ describe('lacingRestProvider over MSW', () => {
   });
 
   it('creates → fetches → updates with ETag round-trip', async () => {
-    server.use(...makeHandlers());
+    server.use(
+      ...makeHandlers({
+        tiers: [{ name: 'words', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
     const draft = seedAnnotation('33333333-3333-3333-3333-333333333333');
     const created = await provider.create(draft);
     expect(created.id).toBe(draft.id);

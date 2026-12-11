@@ -89,9 +89,7 @@ describe('provenance refs (lacing#14 / D5)', () => {
 
   it('rejects strings that are neither', () => {
     for (const bad of ['not-a-ref', 'A'.repeat(64), 'c'.repeat(63)]) {
-      expect(
-        provenanceSchema.safeParse({ ...base, was_derived_from: [bad] }).success,
-      ).toBe(false);
+      expect(provenanceSchema.safeParse({ ...base, was_derived_from: [bad] }).success).toBe(false);
     }
   });
 });

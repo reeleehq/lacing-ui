@@ -140,7 +140,12 @@ describe('Inspector auto-save', () => {
   it('debounces and commits dirty edits via the registry after the timeout', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const a = ann('11111111-2222-3333-4444-555555555555', 'words', 0, 1_000_000, 'hi');
-    server.use(...makeHandlers({ annotations: [a] }));
+    server.use(
+      ...makeHandlers({
+        annotations: [a],
+        tiers: [{ name: 'phonemes', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 
     render(<App />);

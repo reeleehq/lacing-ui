@@ -9,14 +9,19 @@ afterEach(() => server.resetHandlers());
 
 describe('App smoke', () => {
   it('renders, lists empty, creates an annotation through MSW', async () => {
-    server.use(...makeHandlers());
+    // The server holds an annotation only on a tier it has (lacing#217).
+    server.use(
+      ...makeHandlers({
+        tiers: [{ name: 'words', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
     render(<App />);
     expect(screen.getByText('lacing')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/none yet/)).toBeInTheDocument());
 
     await userEvent.click(screen.getByRole('button', { name: /create/i }));
 
-    await waitFor(() => expect(screen.getByText(/words/)).toBeInTheDocument());
-    expect(screen.queryByText(/none yet/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/none yet/)).not.toBeInTheDocument());
+    expect(screen.getAllByText(/words/).length).toBeGreaterThan(1); // the tier and its annotation
   });
 });

@@ -45,6 +45,7 @@ describe('the mock refuses what the server refuses', () => {
       expect((await patch(A1, body)).status).toBe(422);
     }
     expect((await patch(MISSING, { colour: 'red' })).status).toBe(422); // body first
+    expect((await patch(MISSING, { tier: 5 })).status).toBe(422); // types too
   });
 
   it('applies the accepted fields and ignores nulls', async () => {
@@ -73,7 +74,12 @@ describe('the mock refuses what the server refuses', () => {
         tiers: [
           { name: 'words', stereotype: 'NONE', parent: null, metadata: {} },
           { name: 'utterances', stereotype: 'NONE', parent: null, metadata: {} },
-          { name: 'phones', stereotype: 'NONE', parent: 'utterances', metadata: {} },
+          {
+            name: 'phones',
+            stereotype: 'SYMBOLIC_ASSOCIATION',
+            parent: 'utterances',
+            metadata: {},
+          },
         ],
       }),
     );
@@ -82,5 +88,19 @@ describe('the mock refuses what the server refuses', () => {
     expect(await remove('words')).toBe(409); // an annotation is on it
     expect(await remove('utterances')).toBe(409); // a child tier names it
     expect(await remove('never-was')).toBe(204);
+  });
+
+  it('refuses an annotation on a tier the server does not hold', async () => {
+    const words = { name: 'words', stereotype: 'NONE' as const, parent: null, metadata: {} };
+    server.use(...makeHandlers({ annotations: [seed(A1)], tiers: [words] }));
+    expect((await patch(A1, { tier: 'nowhere' })).status).toBe(422);
+    const create = (tier: string) =>
+      fetch(`${ORIGIN}/api/annotations`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(seed(MISSING, tier)),
+      }).then((r) => r.status);
+    expect(await create('nowhere')).toBe(422);
+    expect(await create('words')).toBe(201);
   });
 });
