@@ -292,6 +292,37 @@ export const CASES: ParityCase[] = [
       { method: 'POST', path: '/tiers', headers: json, body: { name: '$meta', stereotype: 'NONE', parent: null, metadata: { x: { a: 2, b: 1 } } }, expect: { status: 201 } },
     ],
   },
+  // --- added after the second review: provenance as the server stores it, grouped digits, True == 1 --
+  {
+    name: 'POST takes a provenance as the server returns it (undo re-posts a record it read)',
+    tiers: [words],
+    steps: [
+      {
+        method: 'POST', path: '/annotations', headers: json,
+        body: {
+          id: '$A4', tier: '$words', reference: MEDIA, body: {}, body_schema_uri: 'annot://schema/word/v1',
+          provenance: {
+            was_generated_by: 'user:test', was_attributed_to: '', was_derived_from: [], generated_at_time: { v: 0, r: 1 },
+            activity: 'edit', made_at_time: null, parameters_digest: null, was_derived_from_roles: null,
+          },
+          confidence: null,
+        },
+        expect: { status: 201, field: { path: 'confidence', equals: null } },
+      },
+    ],
+  },
+  {
+    name: 'confidence digits may be grouped by single underscores',
+    tiers: [words], annotations: [a1],
+    steps: [patchA1({ confidence: '0_5' }, '*', 422), patchA1({ confidence: '0.2_5' }, '*', 200), patchA1({ confidence: '1__0' }, '*', 422)],
+  },
+  {
+    name: 'a tier posted again with true where it had 1 is the same tier',
+    steps: [
+      { method: 'POST', path: '/tiers', headers: json, body: { name: '$flag', stereotype: 'NONE', parent: null, metadata: { x: true } }, expect: { status: 201 } },
+      { method: 'POST', path: '/tiers', headers: json, body: { name: '$flag', stereotype: 'NONE', parent: null, metadata: { x: 1 } }, expect: { status: 201 } },
+    ],
+  },
 ];
 
 /** The outcome of one case: the steps that answered otherwise. */
