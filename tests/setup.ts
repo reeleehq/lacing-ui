@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { server } from '@/mocks/server';
+import { clearEtagCaches } from '@/store/lacing-rest';
 import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 
 // jsdom doesn't implement HTMLMediaElement.play / .pause — stub them so
@@ -59,5 +60,8 @@ vi.mock('wavesurfer.js/dist/plugins/regions.esm.js', () => ({
 }));
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  clearEtagCaches(); // each test's mock store starts fresh; so do the cached tags
+});
 afterAll(() => server.close());

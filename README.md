@@ -63,6 +63,13 @@ or lacing ships new/changed schemas at that version.
   `http://localhost:8000` (a running `uvicorn lacing.server:app`).
 - **Tests (`npm test`)** — MSW always on; the setup file in
   `tests/setup.ts` boots the mock server and resets handlers per test.
+- **Mock parity** — one table of requests and the status the server answers
+  to each (`tests/parity/parity.ts`) runs against the mock in `npm test` and
+  against a real server with `npm run test:parity -- http://127.0.0.1:8000`
+  (CI does both, the server from lacing's main). Each case creates its own
+  data under fresh names, so point it only at a server whose data is
+  disposable (`uvicorn lacing.server:app` keeps it in memory). When the mock
+  and the server differ, add the case to the table first.
 
 ## Layout
 
