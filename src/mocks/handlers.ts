@@ -46,8 +46,24 @@ function blakeishHash(s: string): string {
   return `"${h.toString(16)}"`;
 }
 
+/**
+ * As the server's `annotation_etag`: the whole record, keys sorted, an absent
+ * `confidence` the same as null, so the same annotation has one tag however it
+ * was written (a seed, a POST, an Undo re-creating it).
+ */
 function annotationEtag(ann: Annotation): string {
-  return blakeishHash(JSON.stringify(ann));
+  const canonical = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canonical)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v as Record<string, unknown>)
+              .filter(([, x]) => x !== undefined)
+              .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+              .map(([k, x]) => [k, canonical(x)]),
+          )
+        : v;
+  return blakeishHash(JSON.stringify(canonical({ ...ann, confidence: ann.confidence ?? null })));
 }
 
 // What PATCH /annotations/{id} accepts before anything else: the server's
