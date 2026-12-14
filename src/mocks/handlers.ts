@@ -56,16 +56,45 @@ function annotationEtag(ann: Annotation): string {
 // merged annotation, as the server's `_patched` does.
 /**
  * A float as pydantic reads one in lax mode: a number, a boolean (1 or 0), or a
- * string holding a number ("0.5").
+ * string holding a decimal number ("0.5", " 1e-1 ") or nan/inf. Not hex or binary,
+ * which JS `Number` would take. NaN and infinity pass here and are refused later,
+ * as values, as the server does.
  */
+const DECIMAL = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/;
+const NAN_OR_INF = /^\s*[+-]?(nan|inf|infinity)\s*$/i;
 const laxFloat = z.union([
   z.number(),
   z.boolean().transform((b) => (b ? 1 : 0)),
   z
     .string()
-    .refine((t) => t.trim() !== '' && Number.isFinite(Number(t)), 'not a number')
-    .transform(Number),
+    .refine((t) => DECIMAL.test(t) || NAN_OR_INF.test(t), 'not a number')
+    .transform((t) =>
+      NAN_OR_INF.test(t)
+        ? /nan/i.test(t)
+          ? Number.NaN
+          : t.trim().startsWith('-')
+            ? Number.NEGATIVE_INFINITY
+            : Number.POSITIVE_INFINITY
+        : Number(t),
+    ),
 ]);
+
+/** A POST body as the server's `AnnotationIn` reads it, before anything else is checked. */
+const annotationInSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+      .nullable()
+      .optional(),
+    tier: z.string(),
+    reference: z.record(z.string(), z.unknown()),
+    body: z.record(z.string(), z.unknown()),
+    body_schema_uri: z.string(),
+    provenance: z.record(z.string(), z.unknown()).nullable().optional(),
+    confidence: laxFloat.nullable().optional(),
+  })
+  .strict();
 
 const annotationPatchSchema = z
   .object({
@@ -102,6 +131,9 @@ async function readJson(request: Request): Promise<{ value: unknown } | { refuse
 function badId(id: string) {
   return UUID.test(id) ? undefined : unprocessable(`${id} is not a UUID`);
 }
+
+/** The store's key for an id: the server reads ids as UUIDs, so case does not matter. */
+const keyOf = (id: string) => id.toLowerCase();
 
 /**
  * `If-Match` as the server reads it: the first tag of a list, `W/` dropped, `*`
@@ -193,10 +225,18 @@ const MAX_BATCH_PATCH = 1000;
 
 /** A tier as the server compares two: name, stereotype, parent and metadata, key order aside. */
 function sameShape(t: Tier) {
-  const metadata = Object.fromEntries(
-    Object.entries(t.metadata ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-  );
-  return [t.name, t.stereotype, t.parent ?? null, metadata];
+  // Python dict equality: key order does not count, at any depth.
+  const sorted = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(sorted)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v as Record<string, unknown>)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, x]) => [k, sorted(x)]),
+          )
+        : v;
+  return [t.name, t.stereotype, t.parent ?? null, sorted(t.metadata ?? {})];
 }
 
 /** The server's refusal of an annotation on a tier it does not hold (a foreign key). */
@@ -231,22 +271,27 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     http.post('/api/annotations', async ({ request }) => {
       const read = await readJson(request);
       if ('refused' in read) return read.refused;
-      const incoming = read.value as Partial<Annotation> & { confidence?: unknown };
-      // As the server: the body's shape, then the reference's kind, then the
-      // annotation, then a taken id, then the tier.
-      const confidence = laxFloat.nullable().optional().safeParse(incoming?.confidence);
-      if (!confidence.success) return unprocessable(confidence.error.message);
-      if (incoming && typeof incoming === 'object' && 'reference' in incoming) {
-        const refused = referenceRefusal(incoming.reference);
-        if (refused) return refused;
-      }
-      const id = incoming?.id ?? crypto.randomUUID();
-      const { confidence: _sent, ...rest } = incoming ?? {};
-      const candidate = (
-        confidence.data === undefined
-          ? { ...rest, id }
-          : { ...rest, id, confidence: confidence.data }
-      ) as Annotation;
+      // As the server: the body's shape (AnnotationIn), then the reference's kind,
+      // then the annotation, then a taken id, then the tier.
+      const shape = annotationInSchema.safeParse(read.value);
+      if (!shape.success) return unprocessable(shape.error.message);
+      const refusedKind = referenceRefusal(shape.data.reference);
+      if (refusedKind) return refusedKind;
+      const { confidence, provenance, ...rest } = shape.data;
+      const id = keyOf(shape.data.id ?? crypto.randomUUID());
+      const candidate = {
+        ...rest,
+        id,
+        // The server fills a missing provenance (its `default_provenance`).
+        provenance: provenance ?? {
+          was_generated_by: 'server:lacing',
+          was_attributed_to: 'anonymous',
+          was_derived_from: [],
+          generated_at_time: { v: Date.now(), r: 1000 },
+          activity: 'create',
+        },
+        ...(confidence === undefined || confidence === null ? {} : { confidence }),
+      };
       const parsed = annotationSchema.safeParse(candidate);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
@@ -256,7 +301,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
       }
       const refused = unknownTier(store, parsed.data.tier);
       if (refused) return refused;
-      store.annotations.set(parsed.data.id, parsed.data);
+      store.annotations.set(id, parsed.data);
       return HttpResponse.json(parsed.data, {
         status: 201,
         headers: { ETag: annotationEtag(parsed.data) },
@@ -266,7 +311,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
     http.get('/api/annotations/:id', ({ params }) => {
       const bad = badId(String(params.id));
       if (bad) return bad;
-      const ann = store.annotations.get(String(params.id));
+      const ann = store.annotations.get(keyOf(String(params.id)));
       if (!ann) return HttpResponse.json({ detail: 'not found' }, { status: 404 });
       return HttpResponse.json(ann, { headers: { ETag: annotationEtag(ann) } });
     }),
@@ -281,13 +326,13 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
       if (typeof updates === 'string') return unprocessable(updates);
       const bad = badId(id);
       if (bad) return bad;
-      const ann = store.annotations.get(id);
+      const ann = store.annotations.get(keyOf(id));
       if (!ann) return HttpResponse.json({ detail: `annotation ${id} not found` }, { status: 404 });
       const next = patched(ann, updates, request.headers.get('if-match'));
       if (next instanceof Response) return next;
       const refused = unknownTier(store, next.tier);
       if (refused) return refused;
-      store.annotations.set(id, next);
+      store.annotations.set(keyOf(id), next);
       return HttpResponse.json(next, { headers: { ETag: annotationEtag(next) } });
     }),
 
@@ -308,7 +353,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
       const updated: Annotation[] = [];
       const failures: { id: string; status: number; detail: unknown }[] = [];
       for (const entry of entries) {
-        const ann = store.annotations.get(entry.id);
+        const ann = store.annotations.get(keyOf(entry.id));
         const updates = patchUpdates(entry.patch) as Partial<Annotation>;
         const next = ann
           ? patched(ann, updates, entry.if_match)
@@ -335,7 +380,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
       const id = String(params.id);
       const bad = badId(id);
       if (bad) return bad;
-      if (!store.annotations.delete(id)) {
+      if (!store.annotations.delete(keyOf(id))) {
         return HttpResponse.json({ detail: 'not found' }, { status: 404 });
       }
       return new HttpResponse(null, { status: 204 });

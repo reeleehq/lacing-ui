@@ -24,7 +24,8 @@ export const mediaRefSchema = z
 export const nodeRefSchema = z
   .object({
     kind: z.literal('node'),
-    scene_path: z.string().min(1),
+    // Any string, as the server's NodeRef (see asset_id above).
+    scene_path: z.string(),
     interval: timeIntervalSchema,
   })
   .strict();

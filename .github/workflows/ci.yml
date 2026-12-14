@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, so a lacing change that breaks parity shows here without a lacing-ui change.
+  schedule:
+    - cron: '17 5 * * 1'
 
 jobs:
   ci:
@@ -81,6 +84,7 @@ jobs:
         run: |
           python -m uvicorn lacing.server:app --host 127.0.0.1 --port 8000 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8000/health || { echo "::error::the lacing server did not start"; exit 1; }
 
       - name: Parity table against the server
         run: npm run test:parity -- http://127.0.0.1:8000

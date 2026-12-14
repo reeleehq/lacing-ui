@@ -7,7 +7,11 @@
 // become a new UUID and a new tier name per run), so a real server needs no reset. Plain data and
 // one runner, no imports: this file runs under Node as it is (type stripping) and under Vitest.
 
-/** One request. `$X` in the path, the headers and the body is replaced (see {@link substitute}). */
+/**
+ * One request. `$X` is replaced in the path, in header values, and in the body only under the keys
+ * in NAMED_KEYS (anywhere else a `$` is text the case sends); a body string that is all
+ * `$annotation:A1:$tier` becomes a whole annotation.
+ */
 export interface ParityStep {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   path: string;
@@ -240,6 +244,54 @@ export const CASES: ParityCase[] = [
       { method: 'PATCH', path: '/annotations', headers: json, body: { id: '$A1' }, expect: { status: 422 } },
     ],
   },
+  // --- added after review: POST's order, lax floats, id case, tier metadata, a `$` in a body -------
+  {
+    name: 'POST checks the body shape before the reference kind (an extra field with a bogus kind is a 422)',
+    tiers: [words],
+    steps: [
+      { method: 'POST', path: '/annotations', headers: json, body: { tier: '$words', reference: { kind: 'bogus' }, body: {}, body_schema_uri: 'annot://x/v1', colour: 'red' }, expect: { status: 422 } },
+      { method: 'POST', path: '/annotations', headers: json, body: { tier: 5, reference: { kind: 'bogus' }, body: {}, body_schema_uri: 'annot://x/v1' }, expect: { status: 422 } },
+      { method: 'POST', path: '/annotations', headers: json, body: { tier: '$words', reference: 'x', body: {}, body_schema_uri: 'annot://x/v1' }, expect: { status: 422 } },
+    ],
+  },
+  {
+    name: 'POST without provenance is filled by the server; a body text keeps its $',
+    tiers: [words],
+    steps: [
+      { method: 'POST', path: '/annotations', headers: json, body: { id: '$A3', tier: '$words', reference: MEDIA, body: { text: 'costs $Total' }, body_schema_uri: 'annot://schema/word/v1' }, expect: { status: 201, field: { path: 'body.text', equals: 'costs $Total' } } },
+    ],
+  },
+  {
+    name: 'confidence as hex or binary text is a 422 before the lookup; nan is refused later, as a value',
+    tiers: [words], annotations: [a1],
+    steps: [
+      patchA1({ confidence: '0x1' }, '*', 422),
+      patchA1({ confidence: '0b1' }, '*', 422),
+      { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: '0x10' }, expect: { status: 422 } },
+      { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: 'nan' }, expect: { status: 404 } },
+      patchA1({ confidence: 'nan' }, '*', 422),
+      patchA1({ confidence: ' 1e-1 ' }, '*', 200),
+    ],
+  },
+  {
+    name: 'an id in upper case names the same annotation',
+    tiers: [words], annotations: [a1],
+    steps: [
+      { method: 'GET', path: '/annotations/$A1_UPPER', expect: { status: 200 } },
+      patchA1({ confidence: 0.25 }, '*', 200),
+      { method: 'PATCH', path: '/annotations/$A1_UPPER', headers: ifMatch('*'), body: { confidence: 0.5 }, expect: { status: 200, field: { path: 'confidence', equals: 0.5 } } },
+      { method: 'PATCH', path: '/annotations', headers: json, body: [{ id: '$A1_UPPER', patch: { confidence: 0.75 }, if_match: '*' }], expect: { status: 200, field: { path: '0.annotation.confidence', equals: 0.75 } } },
+      { method: 'POST', path: '/annotations', headers: json, body: { id: '$A1_UPPER', tier: '$words', reference: MEDIA, body: {}, body_schema_uri: 'annot://schema/word/v1' }, expect: { status: 409 } },
+      { method: 'DELETE', path: '/annotations/$A1_UPPER', expect: { status: 204 } },
+    ],
+  },
+  {
+    name: 'a tier posted again with its metadata in another key order is the same tier',
+    steps: [
+      { method: 'POST', path: '/tiers', headers: json, body: { name: '$meta', stereotype: 'NONE', parent: null, metadata: { x: { b: 1, a: 2 } } }, expect: { status: 201 } },
+      { method: 'POST', path: '/tiers', headers: json, body: { name: '$meta', stereotype: 'NONE', parent: null, metadata: { x: { a: 2, b: 1 } } }, expect: { status: 201 } },
+    ],
+  },
 ];
 
 /** The outcome of one case: the steps that answered otherwise. */
@@ -254,42 +306,56 @@ export interface ParityResult {
  * names with a run suffix; `$etag:A1` is the annotation's current ETag (read first);
  * `'$annotation:A1:$tier'` as a body is {@link annotationBody}.
  */
+/** Body keys whose string values name the case's data (`$A1`, `$words`, `$etag:A1`). */
+const NAMED_KEYS = new Set(['id', 'tier', 'parent', 'name', 'target_id', 'if_match']);
+
 export async function runParity(base: string, { cases = CASES, fetchImpl = fetch }: { cases?: ParityCase[]; fetchImpl?: typeof fetch } = {}): Promise<ParityResult[]> {
   const results: ParityResult[] = [];
   for (const c of cases) {
     const run = Math.random().toString(36).slice(2, 8);
     const ids = new Map<string, string>();
     const name = (token: string): string => {
+      // `$A1_UPPER` is `$A1`'s UUID in upper case.
+      const upper = /^([A-Z][A-Z0-9]*)_UPPER$/.exec(token);
+      if (upper) return name(upper[1]!).toUpperCase();
       if (/^[A-Z][A-Z0-9]*$/.test(token)) {
         if (!ids.has(token)) ids.set(token, crypto.randomUUID());
         return ids.get(token)!;
       }
       return `${token}-${run}`;
     };
+    const failures: string[] = [];
+    // A step whose `$etag:X` could not be read would send a made-up tag and pass a 412 either way.
     const etagOf = async (token: string) => {
       const res = await fetchImpl(`${base}/annotations/${name(token)}`);
-      return res.headers.get('etag') ?? '"none"';
+      const etag = res.headers.get('etag');
+      if (!etag) throw new Error(`could not read the ETag of $${token} (GET answered ${res.status})`);
+      return etag;
     };
-    const substitute = async (value: unknown): Promise<unknown> => {
+    const substitute = async (value: unknown, named: boolean): Promise<unknown> => {
       if (typeof value === 'string') {
         const whole = /^\$annotation:([A-Z0-9]+):\$([\w-]+)$/.exec(value);
         if (whole) return annotationBody(name(whole[1]!), name(whole[2]!));
+        if (!named) return value;
         let out = value;
         for (const m of value.matchAll(/\$etag:([A-Z0-9]+)/g)) out = out.replace(m[0], await etagOf(m[1]!));
         return out.replace(/\$([A-Za-z][\w]*)/g, (_, token: string) => name(token));
       }
-      if (Array.isArray(value)) return Promise.all(value.map(substitute));
+      if (Array.isArray(value)) return Promise.all(value.map((v) => substitute(v, named)));
       if (value && typeof value === 'object') {
-        const entries = await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await substitute(v)] as const));
+        const entries = await Promise.all(
+          Object.entries(value).map(async ([k, v]) => [k, await substitute(v, NAMED_KEYS.has(k))] as const),
+        );
         return Object.fromEntries(entries);
       }
       return value;
     };
-    const failures: string[] = [];
     const send = async (step: Omit<ParityStep, 'expect'>) => {
-      const headers = (await substitute(step.headers ?? {})) as Record<string, string>;
-      const body = step.raw ?? (step.body === undefined ? undefined : JSON.stringify(await substitute(step.body)));
-      return fetchImpl(`${base}${(await substitute(step.path)) as string}`, { method: step.method, headers, body });
+      const headers = Object.fromEntries(
+        await Promise.all(Object.entries(step.headers ?? {}).map(async ([k, v]) => [k, (await substitute(v, true)) as string])),
+      );
+      const body = step.raw ?? (step.body === undefined ? undefined : JSON.stringify(await substitute(step.body, false)));
+      return fetchImpl(`${base}${(await substitute(step.path, true)) as string}`, { method: step.method, headers, body });
     };
     for (const t of c.tiers ?? []) {
       const res = await send({ method: 'POST', path: '/tiers', headers: json, body: { metadata: {}, stereotype: 'NONE', ...t } });
@@ -300,7 +366,13 @@ export async function runParity(base: string, { cases = CASES, fetchImpl = fetch
       if (res.status !== 201) failures.push(`setup: annotation ${a.id} answered ${res.status}`);
     }
     for (const [i, step] of c.steps.entries()) {
-      const res = await send(step);
+      let res: Response;
+      try {
+        res = await send(step);
+      } catch (error) {
+        failures.push(`step ${i + 1} ${step.method} ${step.path}: ${String(error)}`);
+        continue;
+      }
       const text = await res.text();
       if (res.status !== step.expect.status) {
         failures.push(`step ${i + 1} ${step.method} ${step.path}: ${res.status}, expected ${step.expect.status} (${text.slice(0, 160)})`);
