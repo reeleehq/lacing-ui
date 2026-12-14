@@ -57,3 +57,30 @@ jobs:
             git diff -- src/types/generated
             exit 1
           fi
+
+  parity:
+    # The table tests/mock-parity.test.ts runs against the MSW mock, run here
+    # against a real lacing server (main, in-memory store): a case that answers
+    # differently there means the mock has drifted (reeleehq/lacing-ui#16).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install lacing (main) with its server
+        run: pip install "lacing[server] @ git+https://github.com/reeleehq/lacing@main"
+
+      - name: Start a throwaway lacing server
+        run: |
+          python -m uvicorn lacing.server:app --host 127.0.0.1 --port 8000 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/health && break; sleep 1; done
+
+      - name: Parity table against the server
+        run: npm run test:parity -- http://127.0.0.1:8000

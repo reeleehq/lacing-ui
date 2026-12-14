@@ -14,7 +14,9 @@ import { rationalTimeSchema, timeIntervalSchema } from './time';
 export const mediaRefSchema = z
   .object({
     kind: z.literal('media'),
-    asset_id: z.string().min(1),
+    // The server's MediaRef takes any string, the empty one too: a mirror that
+    // refused it could not read what the server stores (reeleehq/lacing-ui#16).
+    asset_id: z.string(),
     interval: timeIntervalSchema,
   })
   .strict();

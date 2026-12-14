@@ -25,4 +25,24 @@ describe('App smoke', () => {
     const list = screen.getByRole('list', { name: 'Annotation list' });
     expect(within(list).getByText(/words/)).toBeInTheDocument();
   });
+
+  it('creates on the first tier there is, and offers nothing to create on without one', async () => {
+    server.use(
+      ...makeHandlers({
+        tiers: [{ name: 'phrases', stereotype: 'NONE', parent: null, metadata: {} }],
+      }),
+    );
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(screen.getByText(/none yet/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    const list = await screen.findByRole('list', { name: 'Annotation list' });
+    await waitFor(() => expect(within(list).getByText(/phrases/)).toBeInTheDocument());
+    unmount();
+
+    server.use(...makeHandlers());
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/No tier yet/)).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
+  });
 });

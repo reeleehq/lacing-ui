@@ -162,7 +162,8 @@ export function createLacingRestProvider<T extends Record<string, unknown>>(
     },
 
     async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
-      // Lacing has no bulk PATCH; fall back to N sequential updates.
+      // N single updates, each with its own If-Match. The server also takes them as one
+      // all-or-none `PATCH /annotations` (the mock too); nothing here sends that yet.
       const results: T[] = [];
       for (const id of ids) {
         results.push(await this.update(id, data));

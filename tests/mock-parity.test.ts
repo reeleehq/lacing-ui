@@ -5,6 +5,7 @@ import type { Annotation } from '@/domain/envelope';
 import { makeHandlers } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { CASES, runParity } from './parity/parity';
 
 const ORIGIN = 'http://localhost';
 const A1 = '00000000-0000-4000-8000-000000000001';
@@ -112,4 +113,16 @@ describe('the mock refuses what the server refuses', () => {
     expect(await create('nowhere')).toBe(422);
     expect(await create('words')).toBe(201);
   });
+});
+
+// The shared table (tests/parity/parity.ts), checked against the real server by
+// `node scripts/parity-real.mjs <url>`: every case answers here as it does there.
+describe('the mock answers the shared parity table as the server does', () => {
+  for (const c of CASES) {
+    it(c.name, async () => {
+      server.use(...makeHandlers());
+      const [result] = await runParity(`${ORIGIN}/api`, { cases: [c] });
+      expect(result!.failures).toEqual([]);
+    });
+  }
 });

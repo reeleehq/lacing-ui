@@ -23,11 +23,12 @@ test('the minimum useful editor works end-to-end', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Inspector' })).toBeVisible();
   await expect(page.getByText('annot://schema/word/v1')).toBeVisible();
 
-  // Edit the tier inside the Inspector. SchemaForm's shadcn cell renderers
-  // don't bind labels via htmlFor, so we use the first textbox in the
-  // Inspector aside as a stable handle.
+  // Move it to another tier inside the Inspector (one the store has: the
+  // server, and the mock, refuse an annotation on a tier they lack). SchemaForm's
+  // shadcn cell renderers don't bind labels via htmlFor, so we use the first
+  // textbox in the Inspector aside as a stable handle.
   const inspector = page.getByRole('complementary', { name: 'Inspector' });
-  await inspector.getByRole('textbox').first().fill('renamed');
+  await inspector.getByRole('textbox').first().fill('visemes');
 
   await expect(inspector.getByRole('button', { name: /^Save$/ })).toBeEnabled();
   await inspector.getByRole('button', { name: /^Save$/ }).click();

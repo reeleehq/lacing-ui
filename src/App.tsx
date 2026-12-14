@@ -28,10 +28,10 @@ registerAllCommands();
 // In production, this URL comes from the project's media manifest.
 const DEMO_AUDIO_URL = '/sample.wav';
 
-function exampleAnnotation(text: string): Partial<Annotation> {
+function exampleAnnotation(text: string, tier: string): Partial<Annotation> {
   return {
     id: crypto.randomUUID(),
-    tier: 'words',
+    tier,
     reference: {
       kind: 'media',
       asset_id: 'sha256:demo',
@@ -93,9 +93,17 @@ function App() {
     void refresh();
   }, [refresh, dataVersion]);
 
+  // Create on the tier in focus (a selected tier, or the selected annotation's), else the first
+  // one; a server holds no annotation on a tier it lacks, so with none there is nothing to create on.
+  const createTier =
+    (selection.kind === 'tier' && tiers.some((t) => t.name === selection.name) && selection.name) ||
+    (selection.kind === 'annotation' && items.find((a) => a.id === selection.id)?.tier) ||
+    tiers[0]?.name;
+
   async function handleCreate() {
+    if (!createTier) return;
     try {
-      await registry.execute('lacing.annotations.create', exampleAnnotation(text), {
+      await registry.execute('lacing.annotations.create', exampleAnnotation(text, createTier), {
         source: 'ui',
       });
       await refresh();
@@ -177,13 +185,23 @@ function App() {
               onChange={(e) => setText(e.target.value)}
               className="flex-1 rounded-md border px-2 py-1 text-sm bg-background"
             />
-            <Button size="sm" onClick={handleCreate}>
+            <Button
+              size="sm"
+              onClick={handleCreate}
+              disabled={!createTier}
+              title={createTier ? `Create on tier ${createTier}` : 'Add a tier first'}
+            >
               Create
             </Button>
             <Button size="sm" variant="outline" onClick={refresh}>
               Refresh
             </Button>
           </div>
+          {createTier ? null : (
+            <p className="text-xs text-muted-foreground">
+              No tier yet: add one to create annotations.
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             Press <kbd className="rounded border px-1">⌘K</kbd> for the command palette. Click an
             annotation to inspect; Esc clears selection. ⌘/Ctrl-click or Shift-click to select
