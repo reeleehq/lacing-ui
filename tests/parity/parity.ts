@@ -314,7 +314,12 @@ export const CASES: ParityCase[] = [
   {
     name: 'confidence digits may be grouped by single underscores',
     tiers: [words], annotations: [a1],
-    steps: [patchA1({ confidence: '0_5' }, '*', 422), patchA1({ confidence: '0.2_5' }, '*', 200), patchA1({ confidence: '1__0' }, '*', 422)],
+    steps: [
+      // On a missing id a parseable value gets past the body check (404), an unparseable one does not (422).
+      { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: '0_5' }, expect: { status: 404 } },
+      { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: '1__0' }, expect: { status: 422 } },
+      patchA1({ confidence: '0.2_5' }, '*', 200),
+    ],
   },
   {
     name: 'a tier posted again with true where it had 1 is the same tier',
@@ -416,7 +421,9 @@ export async function runParity(base: string, { cases = CASES, fetchImpl = fetch
         } catch {
           got = undefined;
         }
-        if (JSON.stringify(got ?? null) !== JSON.stringify(step.expect.field.equals)) {
+        // A missing field is not a null one: `equals: null` asks that the field be there.
+        const shown = got === undefined ? '<missing>' : got;
+        if (JSON.stringify(shown) !== JSON.stringify(step.expect.field.equals)) {
           failures.push(`step ${i + 1} ${step.method} ${step.path}: ${step.expect.field.path} is ${JSON.stringify(got)}, expected ${JSON.stringify(step.expect.field.equals)}`);
         }
       }

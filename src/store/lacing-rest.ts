@@ -85,12 +85,21 @@ function toQueryString(params: GetListParams): string {
   return qs.toString();
 }
 
+/** Every provider's ETag cache, so tests can start clean (`clearEtagCaches`). */
+const etagCaches = new Set<Map<string, string>>();
+
+/** Forget every cached ETag: the next update reads the current one first. */
+export function clearEtagCaches(): void {
+  for (const cache of etagCaches) cache.clear();
+}
+
 export function createLacingRestProvider<T extends Record<string, unknown>>(
   options: RestProviderOptions,
 ): DataProvider<T> {
   const { resource, baseUrl = '', fetch: fetchOverride, idField = 'id' } = options;
   const root = `${baseUrl}${resource}`;
   const etagCache = new Map<string, string>();
+  etagCaches.add(etagCache);
 
   // Resolve fetch at call time so test runners that patch globalThis.fetch
   // (notably MSW v2 in node mode) are honored even when the provider is
@@ -155,6 +164,8 @@ export function createLacingRestProvider<T extends Record<string, unknown>>(
         },
         body: JSON.stringify(data),
       });
+      // A stale tag (an edit made elsewhere): forget it, so the next try reads the current one.
+      if (response.status === 412) etagCache.delete(id);
       const updated = (await jsonOrThrow(response)) as T;
       const newEtag = response.headers.get('ETag');
       if (newEtag) etagCache.set(id, newEtag);

@@ -47,9 +47,10 @@ function blakeishHash(s: string): string {
 }
 
 /**
- * As the server's `annotation_etag`: the whole record, keys sorted, an absent
- * `confidence` the same as null, so the same annotation has one tag however it
- * was written (a seed, a POST, an Undo re-creating it).
+ * As the server's `annotation_etag`: the whole record, keys sorted, a field the
+ * server always holds (`confidence`, the newer provenance fields, an annotation
+ * reference's `interval`) the same absent as null, so the same annotation has one
+ * tag however it was written (a seed, a POST, an Undo re-creating it).
  */
 function annotationEtag(ann: Annotation): string {
   const canonical = (v: unknown): unknown =>
@@ -63,7 +64,20 @@ function annotationEtag(ann: Annotation): string {
               .map(([k, x]) => [k, canonical(x)]),
           )
         : v;
-  return blakeishHash(JSON.stringify(canonical({ ...ann, confidence: ann.confidence ?? null })));
+  // The server's model has every field, null when not given; hash the record that way.
+  const provenance = {
+    made_at_time: null,
+    parameters_digest: null,
+    was_derived_from_roles: null,
+    ...(ann.provenance as Record<string, unknown>),
+  };
+  const reference =
+    ann.reference.kind === 'annotation' ? { interval: null, ...ann.reference } : ann.reference;
+  return blakeishHash(
+    JSON.stringify(
+      canonical({ ...ann, confidence: ann.confidence ?? null, provenance, reference }),
+    ),
+  );
 }
 
 // What PATCH /annotations/{id} accepts before anything else: the server's
