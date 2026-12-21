@@ -20,8 +20,7 @@
 // changing an answer here.
 
 import { type Tier, tierSchema } from '@/domain/collections';
-import { type Annotation, annotationSchema, provenanceRefSchema } from '@/domain/envelope';
-import { rationalTimeSchema } from '@/domain/time';
+import { type Annotation, annotationSchema } from '@/domain/envelope';
 import { http, HttpResponse } from 'msw';
 import { z } from 'zod';
 
@@ -90,18 +89,26 @@ function annotationEtag(ann: Annotation): string {
  * string holding a decimal number ("0.5", " 1e-1 ") or nan/inf. Not hex or binary,
  * which JS `Number` would take. NaN and infinity pass here and are refused later,
  * as values, as the server does.
+ *
+ * Underscores follow pydantic's own rule, which is looser than Python's `float()`
+ * in where they may sit ("1_e5", "+_1", "i_nf" are numbers to it) and stricter
+ * about the text around them: none doubled, none first or last, and none at all
+ * in a string with surrounding blanks (" 1_0 " is refused). It strips them and
+ * parses the rest (pinned by tests/fixtures/pydantic-float-strings.json).
  */
-// Digits may be grouped by single underscores ("0_5"), as Python's float() reads them.
-const DIGITS = '\\d+(?:_\\d+)*';
-const DECIMAL = new RegExp(
-  `^\\s*[+-]?(${DIGITS}\\.?(?:${DIGITS})?|\\.${DIGITS})([eE][+-]?${DIGITS})?\\s*$`,
-);
+const DECIMAL = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/;
 const NAN_OR_INF = /^\s*[+-]?(nan|inf|infinity)\s*$/i;
-const laxFloat = z.union([
+const pydanticFloatText = (t: string): string | undefined => {
+  if (!t.includes('_')) return t;
+  if (/^\s|\s$/.test(t) || /__/.test(t) || t.startsWith('_') || t.endsWith('_')) return undefined;
+  return t.replace(/_/g, '');
+};
+export const laxFloat = z.union([
   z.number(),
   z.boolean().transform((b) => (b ? 1 : 0)),
   z
     .string()
+    .transform((raw) => pydanticFloatText(raw) ?? '')
     .refine((t) => DECIMAL.test(t) || NAN_OR_INF.test(t), 'not a number')
     .transform((t) =>
       NAN_OR_INF.test(t)
@@ -110,30 +117,31 @@ const laxFloat = z.union([
           : t.trim().startsWith('-')
             ? Number.NEGATIVE_INFINITY
             : Number.POSITIVE_INFINITY
-        : Number(t.replace(/_/g, '')),
+        : Number(t),
     ),
 ]);
 
-/**
- * Provenance as lacing's model takes it (main): newer than the codegen pinned in
- * .lacing-version, so the domain schema is stricter (no made_at_time, a closed set of
- * activities). The mock stores what the server stores, a record read back included.
- */
-const serverProvenanceSchema = z
-  .object({
-    was_generated_by: z.string(),
-    was_attributed_to: z.string(),
-    was_derived_from: z.array(provenanceRefSchema).default([]),
-    generated_at_time: rationalTimeSchema,
-    activity: z.string().default('create'),
-    parameters_digest: z.string().nullable().optional(),
-    was_derived_from_roles: z.record(z.string(), z.string()).nullable().optional(),
-    made_at_time: rationalTimeSchema.nullable().optional(),
-  })
-  .strict();
-
 /** An annotation as the server validates it before storing it. */
-const storedAnnotationSchema = annotationSchema.extend({ provenance: serverProvenanceSchema });
+/** The record as the server stores it: fields it always answers are null, not absent. */
+function withServerNulls(ann: Annotation): Annotation {
+  return {
+    ...ann,
+    provenance: {
+      made_at_time: null,
+      parameters_digest: null,
+      was_derived_from_roles: null,
+      ...ann.provenance,
+    },
+    reference:
+      ann.reference.kind === 'annotation' ? { interval: null, ...ann.reference } : ann.reference,
+  };
+}
+
+/** Validate a record as the server does before storing it; the parsed record carries the server's nulls. */
+function parseStored(value: unknown) {
+  const parsed = annotationSchema.safeParse(value);
+  return parsed.success ? { success: true as const, data: withServerNulls(parsed.data) } : parsed;
+}
 
 /** A POST body as the server's `AnnotationIn` reads it, before anything else is checked. */
 const annotationInSchema = z
@@ -262,7 +270,7 @@ function patched(
     const refused = referenceRefusal(updates.reference);
     if (refused) return refused;
   }
-  const parsed = storedAnnotationSchema.safeParse({ ...ann, ...updates, id: ann.id });
+  const parsed = parseStored({ ...ann, ...updates, id: ann.id });
   if (!parsed.success) return unprocessable(parsed.error.message);
   return parsed.data as Annotation;
 }
@@ -353,7 +361,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
         },
         confidence: confidence ?? null, // the server always answers the field
       };
-      const parsed = storedAnnotationSchema.safeParse(candidate);
+      const parsed = parseStored(candidate);
       if (!parsed.success) {
         return HttpResponse.json({ detail: parsed.error.message }, { status: 422 });
       }

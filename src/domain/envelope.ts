@@ -51,25 +51,53 @@ export type AnnotationRef = z.infer<typeof annotationRefSchema>;
 
 // --- Provenance ------------------------------------------------------------
 
+/** The activities lacing names; the server takes any string, so a record read from it may carry another. */
 export const provenanceActivity = z.enum(['create', 'import', 'derive', 'migrate', 'infer']);
 
 /**
  * One upstream reference in `was_derived_from`: an annotation id (UUID) or an
  * artifact asset_id (64-hex sha256) — mirrors the backend's widened
  * `ProvenanceRef` union (lacing#14, defect D5). The formats are disjoint
- * (36-char hyphenated vs 64 hex), so no discrimination ambiguity.
+ * (36-char hyphenated vs 64 hex), so no discrimination ambiguity. The server also
+ * reads a UUID as 32 bare hex digits or `{…}`; the UI never sends those forms.
  */
 export const provenanceRefSchema = z.union([z.guid(), z.string().regex(/^[0-9a-f]{64}$/)]);
 
+/** An asset id: 64 lower-case hex digits (the server's `AssetId`). */
+const assetIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/**
+ * Provenance as lacing main has it (lacing#105, #111, #112): the optional
+ * `made_at_time`, `parameters_digest` and `was_derived_from_roles`, and a free
+ * `activity` string (`provenanceActivity` lists the ones lacing names). The server
+ * always answers the optional fields, null when not given.
+ */
 export const provenanceSchema = z
   .object({
-    was_generated_by: z.string().min(1),
-    was_attributed_to: z.string().min(1),
+    was_generated_by: z.string(),
+    was_attributed_to: z.string(),
     was_derived_from: z.array(provenanceRefSchema).default([]),
     generated_at_time: rationalTimeSchema,
-    activity: provenanceActivity.default('create'),
+    activity: z.string().default('create'),
+    parameters_digest: assetIdSchema.nullable().optional(),
+    was_derived_from_roles: z.record(z.string(), z.string()).nullable().optional(),
+    made_at_time: rationalTimeSchema.nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((p, ctx) => {
+    // Keys of the roles map must appear in was_derived_from (compared lower-case).
+    const known = new Set((p.was_derived_from ?? []).map((ref) => ref.toLowerCase()));
+    const stray = Object.keys(p.was_derived_from_roles ?? {}).filter(
+      (key) => !known.has(key.toLowerCase()),
+    );
+    if (stray.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['was_derived_from_roles'],
+        message: `keys not in was_derived_from: ${stray.sort().join(', ')}`,
+      });
+    }
+  });
 
 export type ProvenanceRef = z.infer<typeof provenanceRefSchema>;
 

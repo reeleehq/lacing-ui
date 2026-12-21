@@ -45,6 +45,17 @@ const patchA1 = (body: unknown, match = '*', status = 200): ParityStep => ({
   method: 'PATCH', path: '/annotations/$A1', headers: ifMatch(match), body, expect: { status },
 });
 
+const REF = '00000000-0000-4000-8000-0000000000aa';
+/** POST an annotation on `$words` whose provenance is the usual one plus `extra`. */
+const post = (id: string, extra: Record<string, unknown>, status: number): ParityStep => ({
+  method: 'POST', path: '/annotations', headers: json,
+  body: {
+    id, tier: '$words', reference: MEDIA, body: {}, body_schema_uri: 'annot://schema/word/v1',
+    provenance: { was_generated_by: 'user:test', was_attributed_to: 'test', was_derived_from: [], generated_at_time: { v: 0, r: 1 }, activity: 'create', ...extra },
+  },
+  expect: { status },
+});
+
 export const MEDIA = {
   kind: 'media',
   asset_id: 'sha256:asset',
@@ -319,6 +330,32 @@ export const CASES: ParityCase[] = [
       { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: '0_5' }, expect: { status: 404 } },
       { method: 'PATCH', path: '/annotations/$MISSING', headers: ifMatch('*'), body: { confidence: '1__0' }, expect: { status: 422 } },
       patchA1({ confidence: '0.2_5' }, '*', 200),
+    ],
+  },
+  // --- provenance fields lacing main has (lacing#105, #111, #112), and the nulls it answers (lacing-ui#18) --
+  {
+    name: 'provenance: a parameters_digest is 64 lower-case hex, and a roles key names a was_derived_from ref',
+    tiers: [words],
+    steps: [
+      post('$A5', { parameters_digest: 'abc' }, 422),
+      post('$A5', { parameters_digest: 'A'.repeat(64) }, 422),
+      post('$A5', { parameters_digest: 'a'.repeat(64) }, 201),
+      post('$A6', { was_derived_from: [REF], was_derived_from_roles: { other: 'x' } }, 422),
+      post('$A6', { was_derived_from: [REF], was_derived_from_roles: { [REF.toUpperCase()]: 'input' } }, 201),
+    ],
+  },
+  {
+    name: 'an answer carries the fields the server always sends, null when not given',
+    tiers: [words],
+    steps: [
+      { ...post('$A7', {}, 201), expect: { status: 201, field: { path: 'provenance.made_at_time', equals: null } } },
+      { method: 'GET', path: '/annotations/$A7', expect: { status: 200, field: { path: 'provenance.parameters_digest', equals: null } } },
+      { method: 'GET', path: '/annotations/$A7', expect: { status: 200, field: { path: 'provenance.was_derived_from_roles', equals: null } } },
+      {
+        method: 'POST', path: '/annotations', headers: json,
+        body: { id: '$A8', tier: '$words', reference: { kind: 'annotation', target_id: REF }, body: {}, body_schema_uri: 'annot://schema/word/v1' },
+        expect: { status: 201, field: { path: 'reference.interval', equals: null } },
+      },
     ],
   },
   {

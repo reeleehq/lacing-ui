@@ -13,6 +13,7 @@ import { referenceLockV1Schema } from './reference_lock__v1';
 import { reviewCandidateV1Schema } from './review_candidate__v1';
 import { reviewV1Schema } from './review__v1';
 import { songSectionV1Schema } from './song_section__v1';
+import { subjectPlacementV1Schema } from './subject_placement__v1';
 import { wordV1Schema } from './word__v1';
 
 export const bodySchemas = {
@@ -28,6 +29,7 @@ export const bodySchemas = {
   'annot://schema/review-candidate/v1': reviewCandidateV1Schema,
   'annot://schema/review/v1': reviewV1Schema,
   'annot://schema/song-section/v1': songSectionV1Schema,
+  'annot://schema/subject-placement/v1': subjectPlacementV1Schema,
   'annot://schema/word/v1': wordV1Schema,
 } as const;
 
@@ -45,4 +47,5 @@ export { referenceLockV1Schema } from './reference_lock__v1';
 export { reviewCandidateV1Schema } from './review_candidate__v1';
 export { reviewV1Schema } from './review__v1';
 export { songSectionV1Schema } from './song_section__v1';
+export { subjectPlacementV1Schema } from './subject_placement__v1';
 export { wordV1Schema } from './word__v1';
