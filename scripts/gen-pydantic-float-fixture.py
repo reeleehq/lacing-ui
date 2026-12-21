@@ -1,7 +1,9 @@
 """Regenerate tests/fixtures/pydantic-float-strings.json: the strings pydantic reads as a float.
 
 Run with a Python that has pydantic: python scripts/gen-pydantic-float-fixture.py tests/fixtures/pydantic-float-strings.json
-"""import itertools, json, sys
+"""
+
+import itertools, json, sys
 from pydantic import TypeAdapter
 ta = TypeAdapter(float)
 alphabet = ["1", "_", ".", "e", "+", " ", "i", "n", "f"]
