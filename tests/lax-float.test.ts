@@ -1,7 +1,7 @@
 // The mock's confidence parser against pydantic's float-from-string rule (lacing-ui#18).
 // The fixture lists every string over a small alphabet (up to 4 characters), plus a
 // few longer ones, that pydantic 2 reads as a float; anything else it refuses.
-// Regenerate it with a pydantic TypeAdapter(float) over the same alphabet.
+// Regenerate it with scripts/gen-pydantic-float-fixture.py.
 
 import { laxFloat } from '@/mocks/handlers';
 import { describe, expect, it } from 'vitest';

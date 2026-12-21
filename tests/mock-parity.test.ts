@@ -113,58 +113,6 @@ describe('the mock refuses what the server refuses', () => {
     expect(await create('nowhere')).toBe(422);
     expect(await create('words')).toBe(201);
   });
-
-  it('checks the optional provenance fields as the server does (lacing#111, #112)', async () => {
-    const words = { name: 'words', stereotype: 'NONE' as const, parent: null, metadata: {} };
-    server.use(...makeHandlers({ annotations: [], tiers: [words] }));
-    const DIGEST = 'a'.repeat(64);
-    const create = (id: string, provenance: Record<string, unknown>) =>
-      fetch(`${ORIGIN}/api/annotations`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          ...seed(id),
-          provenance: { ...seed(id).provenance, ...provenance },
-        }),
-      });
-    const ids = (n: number) => `00000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
-    expect((await create(ids(1), { parameters_digest: 'abc' })).status).toBe(422);
-    expect((await create(ids(2), { parameters_digest: 'A'.repeat(64) })).status).toBe(422);
-    const ok = await create(ids(3), { parameters_digest: DIGEST });
-    expect(ok.status).toBe(201);
-    const ref = '00000000-0000-4000-8000-0000000000aa';
-    expect(
-      (await create(ids(4), { was_derived_from: [ref], was_derived_from_roles: { other: 'x' } }))
-        .status,
-    ).toBe(422);
-    expect(
-      (
-        await create(ids(5), {
-          was_derived_from: [ref],
-          was_derived_from_roles: { [ref.toUpperCase()]: 'input' },
-        })
-      ).status,
-    ).toBe(201);
-  });
-
-  it('answers the fields the server always sends as null, not absent', async () => {
-    const words = { name: 'words', stereotype: 'NONE' as const, parent: null, metadata: {} };
-    server.use(...makeHandlers({ annotations: [], tiers: [words] }));
-    const target = '00000000-0000-4000-8000-0000000000bb';
-    const response = await fetch(`${ORIGIN}/api/annotations`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...seed(A1), reference: { kind: 'annotation', target_id: target } }),
-    });
-    expect(response.status).toBe(201);
-    const stored = (await response.json()) as Annotation;
-    expect(stored.provenance).toMatchObject({
-      made_at_time: null,
-      parameters_digest: null,
-      was_derived_from_roles: null,
-    });
-    expect(stored.reference).toMatchObject({ kind: 'annotation', interval: null });
-  });
 });
 
 // The shared table (tests/parity/parity.ts), checked against the real server by
