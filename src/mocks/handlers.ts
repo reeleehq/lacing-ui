@@ -143,6 +143,23 @@ function parseStored(value: unknown) {
   return parsed.success ? { success: true as const, data: withServerNulls(parsed.data) } : parsed;
 }
 
+// The text forms the server's UUID type reads: hyphenated (bare, in braces or after `urn:uuid:`) and 32 hex.
+const HYPHENATED = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID_FORMS = new RegExp(`^(?:${HYPHENATED}|[0-9a-f]{32}|\\{${HYPHENATED}\\}|urn:uuid:${HYPHENATED})$`, 'i');
+
+/** A `was_derived_from` ref as the server stores it: a UUID in any form, hyphenated and lower-case; anything else as is. */
+function canonicalRef(ref: unknown): unknown {
+  if (typeof ref !== 'string' || !UUID_FORMS.test(ref)) return ref;
+  const hex = ref.replace(/^urn:uuid:|[{}-]/gi, '').toLowerCase();
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
+
+/** A posted provenance with its refs as stored. The roles keys stay as written: the server takes only hyphenated ones. */
+function canonicalProvenance(provenance: Record<string, unknown>) {
+  const refs = provenance.was_derived_from;
+  return Array.isArray(refs) ? { ...provenance, was_derived_from: refs.map(canonicalRef) } : provenance;
+}
+
 /** A POST body as the server's `AnnotationIn` reads it, before anything else is checked. */
 const annotationInSchema = z
   .object({
@@ -352,7 +369,7 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
         ...rest,
         id,
         // The server fills a missing provenance (its `default_provenance`).
-        provenance: provenance ?? {
+        provenance: provenance ? canonicalProvenance(provenance) : {
           was_generated_by: 'server:lacing',
           was_attributed_to: 'anonymous',
           was_derived_from: [],
