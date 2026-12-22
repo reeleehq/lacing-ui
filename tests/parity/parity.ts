@@ -355,12 +355,24 @@ export const CASES: ParityCase[] = [
       post('$B4', { was_derived_from: [`{${REF.replaceAll('-', '')}}`] }, 422),
       post('$B5', { was_derived_from: [`urn:uuid:${REF.replaceAll('-', '')}`] }, 422),
       post('$B6', { was_derived_from: [REF.replaceAll('-', '')], was_derived_from_roles: { [REF.replaceAll('-', '')]: 'input' } }, 422),
+      post('$B7', { was_derived_from: [`URN:UUID:${REF}`] }, 422),
+      {
+        method: 'POST', path: '/annotations', headers: json,
+        body: { id: '$B9', tier: '$words', reference: { kind: 'annotation', target_id: REF.replaceAll('-', '').toUpperCase() }, body: {}, body_schema_uri: 'annot://schema/word/v1' },
+        expect: { status: 201, field: { path: 'reference.target_id', equals: REF } },
+      },
+      // Every ref of a list, and in the stored record, not only in the answer to the POST.
+      post('$B8', { was_derived_from: [REF, REF.replaceAll('-', '').toUpperCase()] }, 201),
+      { method: 'GET', path: '/annotations/$B8', expect: { status: 200, field: { path: 'provenance.was_derived_from.1', equals: REF } } },
     ],
   },
   {
     name: 'POST of an invalid annotation is a 422 (lacing#252)',
     tiers: [words],
     steps: [
+      // The control: unchanged, the same body is taken.
+      { method: 'POST', path: '/annotations', headers: json, body: '$annotation:A0:$words', expect: { status: 201 } },
+      ...[
       { reference: { kind: 'media', asset_id: 'sha256:asset' } },
       { reference: { kind: 'annotation', target_id: 'x' } },
       { body_schema_uri: '' },
@@ -371,6 +383,7 @@ export const CASES: ParityCase[] = [
       body: { ...annotationBody('$A9', '$words'), ...wrong },
       expect: { status: 422 },
     })),
+    ],
   },
   {
     name: 'an answer carries the fields the server always sends, null when not given',

@@ -139,18 +139,25 @@ function withServerNulls(ann: Annotation): Annotation {
 
 /** Validate a record as the server does before storing it; the parsed record carries the server's nulls. */
 function parseStored(value: unknown) {
-  const parsed = annotationSchema.safeParse(value);
+  const { reference } = value as { reference?: { kind?: unknown; target_id?: unknown } };
+  // The server reads a `target_id` in the same forms as any UUID, and stores it hyphenated.
+  const stored =
+    reference?.kind === 'annotation'
+      ? { ...(value as object), reference: { ...reference, target_id: canonicalRef(reference.target_id) } }
+      : value;
+  const parsed = annotationSchema.safeParse(stored);
   return parsed.success ? { success: true as const, data: withServerNulls(parsed.data) } : parsed;
 }
 
-// The text forms the server's UUID type reads: hyphenated (bare, in braces or after `urn:uuid:`) and 32 hex.
-const HYPHENATED = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const UUID_FORMS = new RegExp(`^(?:${HYPHENATED}|[0-9a-f]{32}|\\{${HYPHENATED}\\}|urn:uuid:${HYPHENATED})$`, 'i');
+// The text forms the server's UUID type reads: hyphenated (bare, in braces or after a lower-case `urn:uuid:`) and 32 hex.
+const HEX = '[0-9a-fA-F]';
+const HYPHENATED = `${HEX}{8}-${HEX}{4}-${HEX}{4}-${HEX}{4}-${HEX}{12}`;
+const UUID_FORMS = new RegExp(`^(?:${HYPHENATED}|${HEX}{32}|\\{${HYPHENATED}\\}|urn:uuid:${HYPHENATED})$`);
 
 /** A `was_derived_from` ref as the server stores it: a UUID in any form, hyphenated and lower-case; anything else as is. */
 function canonicalRef(ref: unknown): unknown {
   if (typeof ref !== 'string' || !UUID_FORMS.test(ref)) return ref;
-  const hex = ref.replace(/^urn:uuid:|[{}-]/gi, '').toLowerCase();
+  const hex = ref.replace(/^urn:uuid:|[{}-]/g, '').toLowerCase();
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
