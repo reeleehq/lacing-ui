@@ -139,8 +139,39 @@ function withServerNulls(ann: Annotation): Annotation {
 
 /** Validate a record as the server does before storing it; the parsed record carries the server's nulls. */
 function parseStored(value: unknown) {
-  const parsed = annotationSchema.safeParse(value);
+  const { reference } = value as { reference?: { kind?: unknown; target_id?: unknown } };
+  // The server reads a `target_id` in the same forms as any UUID, and stores it hyphenated.
+  const stored =
+    reference?.kind === 'annotation'
+      ? {
+          ...(value as object),
+          reference: { ...reference, target_id: canonicalRef(reference.target_id) },
+        }
+      : value;
+  const parsed = annotationSchema.safeParse(stored);
   return parsed.success ? { success: true as const, data: withServerNulls(parsed.data) } : parsed;
+}
+
+// The text forms the server's UUID type reads: hyphenated (bare, in braces or after a lower-case `urn:uuid:`) and 32 hex.
+const HEX = '[0-9a-fA-F]';
+const HYPHENATED = `${HEX}{8}-${HEX}{4}-${HEX}{4}-${HEX}{4}-${HEX}{12}`;
+const UUID_FORMS = new RegExp(
+  `^(?:${HYPHENATED}|${HEX}{32}|\\{${HYPHENATED}\\}|urn:uuid:${HYPHENATED})$`,
+);
+
+/** A `was_derived_from` ref as the server stores it: a UUID in any form, hyphenated and lower-case; anything else as is. */
+function canonicalRef(ref: unknown): unknown {
+  if (typeof ref !== 'string' || !UUID_FORMS.test(ref)) return ref;
+  const hex = ref.replace(/^urn:uuid:|[{}-]/g, '').toLowerCase();
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
+
+/** A posted provenance with its refs as stored. The roles keys stay as written: the server takes only hyphenated ones. */
+function canonicalProvenance(provenance: Record<string, unknown>) {
+  const refs = provenance.was_derived_from;
+  return Array.isArray(refs)
+    ? { ...provenance, was_derived_from: refs.map(canonicalRef) }
+    : provenance;
 }
 
 /** A POST body as the server's `AnnotationIn` reads it, before anything else is checked. */
@@ -352,13 +383,15 @@ export function makeHandlers(seed: { annotations?: Annotation[]; tiers?: Tier[] 
         ...rest,
         id,
         // The server fills a missing provenance (its `default_provenance`).
-        provenance: provenance ?? {
-          was_generated_by: 'server:lacing',
-          was_attributed_to: 'anonymous',
-          was_derived_from: [],
-          generated_at_time: { v: Math.round(Date.now() * 24), r: 24000 }, // RationalTime.now()
-          activity: 'create',
-        },
+        provenance: provenance
+          ? canonicalProvenance(provenance)
+          : {
+              was_generated_by: 'server:lacing',
+              was_attributed_to: 'anonymous',
+              was_derived_from: [],
+              generated_at_time: { v: Math.round(Date.now() * 24), r: 24000 }, // RationalTime.now()
+              activity: 'create',
+            },
         confidence: confidence ?? null, // the server always answers the field
       };
       const parsed = parseStored(candidate);
