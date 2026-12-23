@@ -43,11 +43,19 @@ function bodyCollectionFor(uri: string): CollectionDefinition<z.ZodObject<z.ZodR
   return collection;
 }
 
+/** A changed field, with the value it had when the change began. */
+interface FieldEdit {
+  value: unknown;
+  base: unknown;
+}
+
 /** The fields changed in the form, and only those: a save must not put back what others changed. */
 interface Edits {
-  envelope: Record<string, unknown>;
-  body: Record<string, unknown>;
+  envelope: Record<string, FieldEdit>;
+  body: Record<string, FieldEdit>;
 }
+type Part = keyof Edits;
+const PARTS: readonly Part[] = ['envelope', 'body'];
 
 const NO_EDITS: Edits = { envelope: {}, body: {} };
 
@@ -65,29 +73,53 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isConflict = (message: string | null) => message?.startsWith('412') ?? false;
 const isGone = (message: string) => message.startsWith('404');
 
-/** The form's values: the edits over the annotation. */
-const valuesOf = (a: Annotation, edits: Edits): Edits => ({
-  envelope: { tier: a.tier, confidence: a.confidence ?? null, ...edits.envelope },
-  body: { ...a.body, ...edits.body },
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const mapEdits = (fields: Record<string, FieldEdit>) =>
+  Object.fromEntries(Object.entries(fields).map(([name, edit]) => [name, edit.value]));
+
+const storedValues = (a: Annotation): Record<Part, Record<string, unknown>> => ({
+  envelope: { tier: a.tier, confidence: a.confidence ?? null },
+  body: a.body,
 });
 
-const isDirty = (a: Annotation, edits: Edits) =>
-  JSON.stringify(valuesOf(a, edits)) !== JSON.stringify(valuesOf(a, NO_EDITS));
-
-/** `edits` without those that `sent` held as they still are: what was typed while it was saved. */
-const without = (edits: Edits, sent: Edits): Edits => {
-  const rest = (now: Record<string, unknown>, then: Record<string, unknown>) =>
-    Object.fromEntries(Object.entries(now).filter(([k, v]) => !(k in then && then[k] === v)));
+/** The form's values: the edits over the annotation. */
+const valuesOf = (a: Annotation, edits: Edits): Record<Part, Record<string, unknown>> => {
+  const stored = storedValues(a);
   return {
-    envelope: rest(edits.envelope, sent.envelope),
-    body: rest(edits.body, sent.body),
+    envelope: { ...stored.envelope, ...mapEdits(edits.envelope) },
+    body: { ...stored.body, ...mapEdits(edits.body) },
   };
 };
 
+/** The edits that still differ from the annotation, and those of them on a value changed elsewhere since. */
+function compare(a: Annotation, edits: Edits): { dirty: boolean; conflicts: string[] } {
+  const stored = storedValues(a);
+  const open = PARTS.flatMap((part) =>
+    Object.entries(edits[part])
+      .filter(([name, edit]) => !same(edit.value, stored[part][name]))
+      .map(([name, edit]) => ({ name, moved: !same(edit.base, stored[part][name]) })),
+  );
+  return { dirty: open.length > 0, conflicts: open.filter((e) => e.moved).map((e) => e.name) };
+}
+
+/** `edits` after `sent` was stored: what was typed meanwhile, now a change of what was sent. */
+function afterSaving(edits: Edits, sent: Edits): Edits {
+  const rest = (part: Part) =>
+    Object.fromEntries(
+      Object.entries(edits[part])
+        .map(([name, edit]): [string, FieldEdit] => {
+          const stored = sent[part][name];
+          return [name, stored ? { value: edit.value, base: stored.value } : edit];
+        })
+        .filter(([, edit]) => !same(edit.value, edit.base)),
+    );
+  return { envelope: rest('envelope'), body: rest('body') };
+}
+
 /** Write edits to their annotation, which may no longer be the selected one, and return it as stored. */
 async function persist(id: string, annotation: Annotation, edits: Edits): Promise<Annotation> {
-  const patch: Record<string, unknown> = { ...edits.envelope };
-  if (Object.keys(edits.body).length) patch.body = { ...annotation.body, ...edits.body };
+  const patch: Record<string, unknown> = mapEdits(edits.envelope);
+  if (Object.keys(edits.body).length) patch.body = valuesOf(annotation, edits).body;
   // The update command needs an annotation in focus; an edit left for a tier or for nothing has none.
   if (!registry.isAvailable('lacing.annotations.update'))
     return annotationsProvider.update(id, patch as Partial<Annotation>);
@@ -112,6 +144,7 @@ export function Inspector() {
   // The save running for each annotation, so that saves of one run in turn (each needs the ETag the
   // one before it got) and reading it again waits for them.
   const saves = useRef(new Map<string, { edits: Edits; run: Promise<void> }>());
+  const readFor = useRef<string | null>(null);
 
   const save = useCallback<Save>((id, annotation, edits) => {
     const before = saves.current.get(id);
@@ -146,6 +179,11 @@ export function Inspector() {
   // new one is there, so its editor and the edits in it stay too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: selection and dataVersion are triggers.
   useEffect(() => {
+    if (readFor.current !== selectedId) {
+      readFor.current = selectedId;
+      setLoaded(null); // of another annotation, or of this one before it was left with a save running
+      setError(null);
+    }
     if (selectedId === null) return;
     let cancelled = false;
     (async () => {
@@ -258,7 +296,13 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
 
   const bodyCollection = bodyCollectionFor(annotation.body_schema_uri);
   const values = valuesOf(annotation, edits);
-  const dirty = isDirty(annotation, edits);
+  const { dirty, conflicts } = compare(annotation, edits);
+  const conflict = conflicts.length
+    ? `${conflicts.join(', ')} changed elsewhere since you began: Save puts your edit over it, Reset takes the other`
+    : null;
+  /** Why the edits are not saved without the person's Save. */
+  const blocked =
+    (dirty && conflict) || (error && (edits === refused.current || isConflict(error)));
 
   // The kept edits are in this form now.
   useEffect(() => forget(id), [forget, id]);
@@ -267,7 +311,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
     setSaving(true);
     try {
       await save(id, annotation, edits);
-      setEdits((now) => without(now, edits));
+      setEdits((now) => afterSaving(now, edits));
       setError(null);
       setSavedAt(Date.now());
     } catch (e) {
@@ -282,30 +326,40 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
   // same registry path as the manual Save button. Not over someone else's
   // change, and not what was refused already: that takes the Save button.
   useEffect(() => {
-    if (!dirty || saving || edits === refused.current || isConflict(error)) return;
+    if (!dirty || saving || blocked) return;
     const timer = setTimeout(() => void saveNow(), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [dirty, saving, edits, error, saveNow]);
+  }, [dirty, saving, blocked, saveNow]);
 
   // Leaving the annotation takes this editor away: save what is still pending, or keep it aside
   // when it needs the person.
   const leave = useRef<() => void>(() => undefined);
   useEffect(() => {
     leave.current = () => {
-      if (!dirty) return;
+      // While a save runs, what it wrote is not known here yet: an edit taken back counts too.
+      if (!dirty && !saving) return;
       const label = String(values.body.text ?? id);
-      if (error && (edits === refused.current || isConflict(error))) {
-        keep({ id, label, edits, message: error });
-        return;
-      }
-      save(id, annotation, edits).catch((e: unknown) => {
-        const message = messageOf(e);
-        // Deleted meanwhile: there is nothing left to save it on.
-        if (!isGone(message)) keep({ id, label, edits, message });
-      });
+      if (blocked && !saving) keep({ id, label, edits, message: blocked });
+      else
+        save(id, annotation, edits).catch((e: unknown) =>
+          keep({ id, label, edits, message: messageOf(e) }),
+        );
     };
   });
   useEffect(() => () => leave.current(), []);
+
+  /** An edit back at the stored value is none, unless a save may be changing that value now. */
+  const edit = (part: Part, name: string, value: unknown) => {
+    const stored = storedValues(annotation)[part][name];
+    setEdits((all) => {
+      const { [name]: before, ...others } = all[part];
+      if (!saving && same(value, stored)) return { ...all, [part]: others };
+      return {
+        ...all,
+        [part]: { ...others, [name]: { value, base: before ? before.base : stored } },
+      };
+    });
+  };
 
   return (
     <>
@@ -319,9 +373,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
         <SchemaForm
           collection={annotationCollection}
           values={values.envelope}
-          onChange={(field, value) =>
-            setEdits((e) => ({ ...e, envelope: { ...e.envelope, [field]: value } }))
-          }
+          onChange={(field, value) => edit('envelope', field, value)}
           fields={['tier', 'confidence']}
         />
       </section>
@@ -337,9 +389,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
           <SchemaForm
             collection={bodyCollection}
             values={values.body}
-            onChange={(field, value) =>
-              setEdits((e) => ({ ...e, body: { ...e.body, [field]: value } }))
-            }
+            onChange={(field, value) => edit('body', field, value)}
           />
         ) : (
           <p className="text-xs text-destructive">
@@ -350,6 +400,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
       </section>
 
       {error && <p className="text-destructive text-xs">error: {error}</p>}
+      {dirty && conflict && <p className="text-destructive text-xs">{conflict}.</p>}
 
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => void saveNow()} disabled={saving || !dirty}>
@@ -366,7 +417,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
         >
           Reset
         </Button>
-        <SaveStatus dirty={dirty} saving={saving} savedAt={savedAt} />
+        <SaveStatus dirty={dirty} saving={saving} savedAt={savedAt} held={Boolean(blocked)} />
       </div>
     </>
   );
@@ -376,12 +427,13 @@ function SaveStatus({
   dirty,
   saving,
   savedAt,
-}: { dirty: boolean; saving: boolean; savedAt: number | null }) {
+  held,
+}: { dirty: boolean; saving: boolean; savedAt: number | null; held: boolean }) {
   if (saving) return <span className="text-xs text-muted-foreground">Saving…</span>;
   if (dirty)
     return (
       <span className="text-xs text-muted-foreground">
-        Unsaved — auto-saves in {AUTOSAVE_DELAY_MS / 1000}s
+        {held ? 'Unsaved' : `Unsaved — auto-saves in ${AUTOSAVE_DELAY_MS / 1000}s`}
       </span>
     );
   if (savedAt) return <span className="text-xs text-muted-foreground">Saved</span>;

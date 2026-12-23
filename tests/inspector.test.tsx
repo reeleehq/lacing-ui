@@ -298,4 +298,70 @@ describe('Inspector: an edit left before it was saved', () => {
     await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!?'));
     expect(inspector.queryByRole('alert')).toBeNull();
   });
+
+  it('waits for the person when the same field was changed elsewhere, also after a new read', async () => {
+    const { user, select, inspector, fields, stored } = await open();
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await registry.execute(
+      'lacing.annotations.update',
+      { id: A, patch: { body: { text: 'theirs' } } },
+      { source: 'test' },
+    );
+    useUiStore.getState().bumpData();
+    expect(await inspector.findByText(/text changed elsewhere/)).toBeInTheDocument();
+    await select(/beta/);
+    await fields(B);
+    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved/);
+    expect((await stored(A)).body.text).toBe('theirs');
+
+    await user.click(inspector.getByRole('button', { name: /go back to it/i }));
+    await fields(A);
+    await inspector.findByText(/text changed elsewhere/);
+    await user.click(inspector.getByRole('button', { name: /^save$/i }));
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+    expect(inspector.queryByText(/changed elsewhere/)).toBeNull();
+  });
+
+  it('typed and taken back is no edit', async () => {
+    const { user, select, inspector, fields } = await open();
+    await select(/alpha/);
+    const { textField } = await fields(A);
+    await user.type(textField, '!{Backspace}');
+    await registry.execute(
+      'lacing.annotations.update',
+      { id: A, patch: { body: { text: 'theirs' } } },
+      { source: 'test' },
+    );
+    useUiStore.getState().bumpData();
+    await waitFor(() => expect(textField.value).toBe('theirs'));
+    expect(inspector.getByRole('button', { name: /^save$/i })).toBeDisabled();
+  });
+
+  it('taken back while it is being saved is taken back in the store too', async () => {
+    const { user, select, inspector, fields, stored, writes } = await open({ patchDelay: 100 });
+    await select(/alpha/);
+    const { textField } = await fields(A);
+    await user.type(textField, '!');
+    await user.click(inspector.getByRole('button', { name: /^save$/i }));
+    await user.type(textField, '{Backspace}');
+    await select(/beta/);
+    await fields(B);
+    await waitFor(() => expect(writes).toHaveLength(2));
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha'));
+  });
+
+  it('comes back saved when the annotation is left for nothing and selected again', async () => {
+    const { user, select, fields, stored } = await open({ patchDelay: 100 });
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    useUiStore.getState().setSelection({ kind: 'none' });
+    await new Promise((done) => setTimeout(done, 20));
+    await select(/alpha/);
+    const { textField } = await fields(A);
+    expect(textField.value).toBe('alpha!');
+    await user.type(textField, '?');
+    await select(/beta/);
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!?'));
+  });
 });
