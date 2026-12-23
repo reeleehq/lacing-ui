@@ -301,8 +301,8 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
     ? `${conflicts.join(', ')} changed elsewhere since you began: Save puts your edit over it, Reset takes the other`
     : null;
   /** Why the edits are not saved without the person's Save. */
-  const blocked =
-    (dirty && conflict) || (error && (edits === refused.current || isConflict(error)));
+  const refusedOnce = error !== null && (edits === refused.current || isConflict(error));
+  const blocked = dirty && conflict ? conflict : refusedOnce ? error : null;
 
   // The kept edits are in this form now.
   useEffect(() => forget(id), [forget, id]);
@@ -417,7 +417,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
         >
           Reset
         </Button>
-        <SaveStatus dirty={dirty} saving={saving} savedAt={savedAt} held={Boolean(blocked)} />
+        <SaveStatus dirty={dirty} saving={saving} savedAt={savedAt} held={blocked !== null} />
       </div>
     </>
   );
