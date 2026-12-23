@@ -59,6 +59,9 @@ afterEach(() => {
 });
 
 const list = async () => (await (await fetch('/api/annotations')).json()) as Annotation[];
+/** What a person made: a patch also has the server write out the empty fields of a provenance. */
+const contents = async () =>
+  (await list()).map(({ id, tier: name, reference, body }) => ({ id, name, reference, body }));
 const byId = async (id: string) => (await list()).find((x) => x.id === id);
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -181,7 +184,7 @@ describe('single deletes are undoable', () => {
 
   it('blade: Undo removes the right half and gives the left one its interval back', async () => {
     server.use(...makeHandlers(seed()));
-    const before = await list();
+    const before = await contents();
     useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     expect(
@@ -189,25 +192,25 @@ describe('single deletes are undoable', () => {
     ).toBe(true);
     expect(await list()).toHaveLength(4);
     expect(await getUndoOffers().undo()).toBe(true);
-    expect(await list()).toEqual(before);
+    expect(await contents()).toEqual(before);
   });
 
   it('blade: one whose right half is refused offers to give the left one its interval back', async () => {
     server.use(...makeHandlers(seed()));
-    const before = await list();
+    const before = await contents();
     server.use(http.post('/api/annotations', () => new HttpResponse('no', { status: 500 })));
     useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     const out = await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
     expect(out.success).toBe(false);
-    expect(await list()).not.toEqual(before);
+    expect(await contents()).not.toEqual(before);
     expect(await getUndoOffers().undo()).toBe(true);
-    expect(await list()).toEqual(before);
+    expect(await contents()).toEqual(before);
   });
 
   it('blade: an Undo that fails half-way can be tried again', async () => {
     server.use(...makeHandlers(seed()));
-    const before = await list();
+    const before = await contents();
     useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
@@ -219,7 +222,7 @@ describe('single deletes are undoable', () => {
     expect(await getUndoOffers().undo()).toBe(false);
     expect((await list()).map((x) => x.id)).toEqual([A, B, C]);
     expect(await getUndoOffers().undo()).toBe(true);
-    expect(await list()).toEqual(before);
+    expect(await contents()).toEqual(before);
   });
 
   it.each([0.4, 0, null])('accept: Undo restores the confidence it had: %s', async (confidence) => {
