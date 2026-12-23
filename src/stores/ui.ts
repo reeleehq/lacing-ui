@@ -23,7 +23,7 @@ interface UiState {
   setPicked: (ids: readonly string[]) => void;
   clearPicked: () => void;
   bumpData: () => void;
-  /** Why the last shortcut or palette command did nothing, for the user to read. */
+  /** Why a shortcut or palette command did nothing; goes when the selection it was about changes. */
   notice: string | null;
   setNotice: (notice: string | null) => void;
   paletteOpen: boolean;
@@ -46,15 +46,16 @@ export const useUiStore = create<UiState>((set) => ({
       const b = order.indexOf(id);
       if (a >= 0 && b >= 0) {
         const span = order.slice(Math.min(a, b), Math.max(a, b) + 1);
-        return { picked: [...new Set([...s.picked, ...span])], anchor: id };
+        return { picked: [...new Set([...s.picked, ...span])], anchor: id, notice: null };
       }
       return {
         picked: s.picked.includes(id) ? s.picked.filter((x) => x !== id) : [...s.picked, id],
         anchor: id,
+        notice: null,
       };
     }),
-  setPicked: (ids) => set({ picked: [...ids] }),
-  clearPicked: () => set({ picked: [], anchor: null }),
+  setPicked: (ids) => set({ picked: [...ids], notice: null }),
+  clearPicked: () => set({ picked: [], anchor: null, notice: null }),
   bumpData: () => set((s) => ({ dataVersion: s.dataVersion + 1 })),
   notice: null,
   setNotice: (notice) => set({ notice }),

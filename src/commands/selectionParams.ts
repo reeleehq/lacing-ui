@@ -37,16 +37,12 @@ export function paramsFromSelection(command: CommandDefinition): SelectionParams
   return { runnable: true, params };
 }
 
-let latest = 0;
-
 /** Run `command` on the selection; when it fails, the app says why. */
 export async function runOnSelection(command: CommandDefinition, source: string): Promise<void> {
   const from = paramsFromSelection(command);
   if (!from.runnable) return;
-  const run = ++latest;
   const { setNotice } = useUiStore.getState();
   setNotice(null);
   const result = await registry.execute(command.id, from.params, { source });
-  if (!result.success && run === latest)
-    setNotice(`${command.label}: ${result.message ?? 'failed'}`);
+  if (!result.success) setNotice(`${command.label}: ${result.message ?? 'failed'}`);
 }

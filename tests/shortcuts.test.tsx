@@ -108,6 +108,24 @@ describe('shortcuts on the selected annotation', () => {
     expect(await ids()).toEqual([A, B]);
   });
 
+  it('the reason goes when the selection changes', async () => {
+    await open(A);
+    useTransportStore.getState().setPlayhead(5_000_000);
+    fireEvent.keyDown(document.body, { key: 'b' });
+    await screen.findByRole('alert');
+    useUiStore.getState().setSelection({ kind: 'annotation', id: B });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('a held Escape does not clear the selection', async () => {
+    await open(A);
+    fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(useUiStore.getState().selection.kind).toBe('annotation');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(useUiStore.getState().selection.kind).toBe('none'));
+  });
+
   it('do nothing behind the open palette', async () => {
     await open(A);
     useUiStore.getState().setPaletteOpen(true);
