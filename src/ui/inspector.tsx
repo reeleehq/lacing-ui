@@ -298,7 +298,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
   const values = valuesOf(annotation, edits);
   const { dirty, conflicts } = compare(annotation, edits);
   const conflict = conflicts.length
-    ? `${conflicts.join(', ')} changed elsewhere since you began: Save puts your edit over it, Reset takes the other`
+    ? `${conflicts.join(', ')} changed elsewhere since you began`
     : null;
   /** Why the edits are not saved without the person's Save. */
   const refusedOnce = error !== null && (edits === refused.current || isConflict(error));
@@ -399,8 +399,13 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
         )}
       </section>
 
-      {error && <p className="text-destructive text-xs">error: {error}</p>}
-      {dirty && conflict && <p className="text-destructive text-xs">{conflict}.</p>}
+      {dirty && conflict ? (
+        <p className="text-destructive text-xs">
+          {conflict}. Save puts your edit over it, Reset takes the other.
+        </p>
+      ) : (
+        error && <p className="text-destructive text-xs">error: {error}</p>
+      )}
 
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => void saveNow()} disabled={saving || !dirty}>

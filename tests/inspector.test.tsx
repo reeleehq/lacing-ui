@@ -256,10 +256,12 @@ describe('Inspector: an edit left before it was saved', () => {
     });
     await user.type(textField, '!');
     await user.click(inspector.getByRole('button', { name: /^save$/i }));
-    await inspector.findByText(/412/);
+    await inspector.findByText(/text changed elsewhere/);
     await select(/beta/);
     await fields(B);
-    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved.*412/);
+    expect(await inspector.findByRole('alert')).toHaveTextContent(
+      /alpha!.*was not saved.*changed elsewhere/,
+    );
     expect((await stored(A)).body.text).toBe('theirs');
   });
 
