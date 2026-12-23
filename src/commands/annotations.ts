@@ -7,7 +7,14 @@
 
 import type { Annotation } from '@/domain/envelope';
 import { annotationSchema } from '@/domain/envelope';
-import { deleteAnnotations, recreate, removeMade, restoreFields, undoable } from '@/lib/undo';
+import {
+  deleteAnnotations,
+  readIfThere,
+  recreate,
+  removeMade,
+  restoreFields,
+  undoable,
+} from '@/lib/undo';
 import { annotationsProvider } from '@/store/factories';
 import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
