@@ -62,6 +62,8 @@ function App() {
   const pick = useUiStore((s) => s.pick);
   const dataVersion = useUiStore((s) => s.dataVersion);
   const bumpData = useUiStore((s) => s.bumpData);
+  const notice = useUiStore((s) => s.notice);
+  const setNotice = useUiStore((s) => s.setNotice);
 
   useKeyboardShortcuts();
 
@@ -137,6 +139,14 @@ function App() {
         <Waveform url={DEMO_AUDIO_URL} annotations={items} audioElement={audioEl} />
       </section>
 
+      {notice && (
+        <p role="alert" className="flex items-center gap-2 text-xs text-destructive">
+          {notice}
+          <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
+            Dismiss
+          </Button>
+        </p>
+      )}
       <SelectionBar tiers={tiers} />
       <Timeline annotations={items} tiers={tiers} remote={remote} />
 
