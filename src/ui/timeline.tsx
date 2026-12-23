@@ -48,6 +48,12 @@ const DEFAULT_RANGE_MICROS: Range = { start: 0, end: 30_000_000 };
 const MIN_RANGE_MICROS = 10_000;
 /** A press that moves less than this is a click, not a drag (dnd-kit swallows the click after a drag). */
 const DRAG_THRESHOLD_PX = 4;
+/** Enter picks an item up and puts it down; Space stays play/pause. */
+const DRAG_KEYS = { start: ['Enter'], cancel: ['Escape'], end: ['Enter', 'Tab'] };
+const DRAG_INSTRUCTIONS = {
+  draggable:
+    'To move an annotation, press Enter, use the arrow keys, and press Enter again to drop it or Escape to cancel.',
+};
 /** How wide the resize zone on an edge is, half of it inside the item. */
 const RESIZE_HANDLE_PX = 20;
 
@@ -328,7 +334,7 @@ export function Timeline({ annotations, tiers, className, remote = [] }: Timelin
   }, []);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: DRAG_THRESHOLD_PX } }),
-    useSensor(KeyboardSensor),
+    useSensor(KeyboardSensor, { keyboardCodes: DRAG_KEYS }),
   );
 
   const annotationsById = useMemo(() => {
@@ -370,6 +376,7 @@ export function Timeline({ annotations, tiers, className, remote = [] }: Timelin
       <TimelineContext
         sensors={sensors}
         autoScroll={false}
+        accessibility={{ screenReaderInstructions: DRAG_INSTRUCTIONS }}
         range={range}
         onRangeChanged={onRangeChanged}
         sidebarWidth={SIDEBAR_WIDTH}

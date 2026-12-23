@@ -186,6 +186,17 @@ describe('dragging on the timeline', () => {
     await waitFor(async () => expect(await saved()).toEqual({ start: 216_000, end: 312_000 }));
   });
 
+  it('leaves Space to play/pause: Enter picks an item up', async () => {
+    const item = await setup();
+    item.focus();
+    expect(fireEvent.keyDown(item, { key: ' ', code: 'Space' })).toBe(true);
+    expect(fireEvent.keyDown(item, { key: 'Enter', code: 'Enter' })).toBe(false);
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 20));
+      fireEvent.keyDown(item, { key: 'Escape', code: 'Escape' });
+    });
+  });
+
   it('leaves the focus on the annotation that has it', async () => {
     const item = await setup();
     const other = { kind: 'annotation', id: '88888888-8888-4888-8888-888888888888' } as const;
