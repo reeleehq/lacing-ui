@@ -1,7 +1,7 @@
 // Single command registry per app instance.
 //
-// Default middleware = error boundary + logging + validation. Around it, one
-// middleware has the app read its data again after a command tagged `WRITES`. Telemetry will
+// Default middleware = error boundary + logging + validation. Innermost, so
+// that a call the validation refuses costs nothing, one middleware has the app read its data again after a command tagged `WRITES`. Telemetry will
 // be a separate middleware once OpenTelemetry is wired (Phase 5).
 //
 // `evaluateWhen` reads boolean flags out of a tiny app-context object that the
@@ -72,7 +72,7 @@ const refreshAfterWrites: CommandMiddleware = async (command, _params, _context,
 };
 
 export const registry: CommandRegistry = createRegistry({
-  middleware: [refreshAfterWrites, ...createDefaultMiddleware()],
+  middleware: [...createDefaultMiddleware(), refreshAfterWrites],
   evaluateWhen,
   contextProvider,
 });
