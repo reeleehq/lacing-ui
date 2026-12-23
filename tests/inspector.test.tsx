@@ -13,6 +13,7 @@ import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, delay } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 
 afterEach(() => {
@@ -125,5 +126,108 @@ describe('Inspector', () => {
       expect(inspector.getByRole('button', { name: /^save$/i })).toBeDisabled(),
     );
     expect(screen.queryByText(/^error:/)).not.toBeInTheDocument();
+  });
+});
+
+describe('Inspector: an edit left before it was saved', () => {
+  const A = '33333333-3333-4333-8333-333333333333';
+  const B = '44444444-4444-4444-8444-444444444444';
+
+  /** The app with annotations "alpha" and "beta"; `writes` collects what each PATCH sent. */
+  async function open({ patchDelay = 0 } = {}) {
+    const writes: { id: string; body?: { text?: string }; tier?: string }[] = [];
+    server.use(
+      http.patch('/api/annotations/:id', async ({ request, params }) => {
+        const patch = (await request.clone().json()) as { body?: { text?: string }; tier?: string };
+        writes.push({ id: String(params.id), ...patch });
+        await delay(patchDelay);
+        return undefined; // on to the mock store
+      }),
+      ...makeHandlers({
+        annotations: [ann(A, 'words', 'alpha'), ann(B, 'words', 'beta')],
+        tiers: [tier('words')],
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const list = within(await screen.findByRole('list', { name: 'Annotation list' }));
+    const select = async (text: RegExp) => user.click(await list.findByRole('button', { name: text }));
+    const inspector = within(screen.getByRole('complementary', { name: 'Inspector' }));
+    const fields = async (id: string) => {
+      await inspector.findByText(id);
+      const [tierField, textField] = inspector.getAllByRole('textbox');
+      return { tierField: tierField as HTMLInputElement, textField: textField as HTMLInputElement };
+    };
+    const stored = async (id: string) =>
+      (await (await fetch(`/api/annotations/${id}`)).json()) as Annotation;
+    return { user, select, inspector, fields, stored, writes };
+  }
+
+  it('is saved when another annotation is selected', async () => {
+    const { user, select, fields, stored, writes } = await open();
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await select(/beta/);
+    expect((await fields(B)).textField.value).toBe('beta');
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+    expect((await stored(B)).body.text).toBe('beta');
+    expect(writes.map((w) => w.id)).toEqual([A]);
+  });
+
+  it('is saved when nothing is selected any more', async () => {
+    const { user, select, fields, stored } = await open();
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    useUiStore.getState().setSelection({ kind: 'none' });
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+  });
+
+  it('a save that ends after the next annotation was loaded leaves that one alone', async () => {
+    const { user, select, inspector, fields, stored, writes } = await open({ patchDelay: 150 });
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await user.click(inspector.getByRole('button', { name: /^save$/i }));
+    await select(/beta/);
+    expect((await fields(B)).textField.value).toBe('beta');
+    await new Promise((done) => setTimeout(done, 500));
+    expect((await fields(B)).textField.value).toBe('beta');
+    expect(inspector.getByRole('button', { name: /^save$/i })).toBeDisabled();
+    expect((await stored(A)).body.text).toBe('alpha!');
+    expect((await stored(B)).body.text).toBe('beta');
+    expect(writes.every((w) => w.id === A && w.body?.text === 'alpha!')).toBe(true);
+    expect(inspector.queryByRole('alert')).toBeNull();
+  });
+
+  it('coming back at once shows the saved edit, not the old text', async () => {
+    const { user, select, fields } = await open({ patchDelay: 100 });
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await select(/beta/);
+    await select(/alpha/);
+    expect((await fields(A)).textField.value).toBe('alpha!');
+  });
+
+  it('is kept and said to be unsaved when the server refuses it', async () => {
+    const { user, select, inspector, fields, stored } = await open();
+    await select(/alpha/);
+    const { tierField, textField } = await fields(A);
+    await user.type(textField, '!');
+    await user.type(tierField, 'x'); // no such tier
+    await select(/beta/);
+    await fields(B);
+    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved/);
+    expect((await stored(A)).body.text).toBe('alpha');
+
+    await user.click(inspector.getByRole('button', { name: /go back to it/i }));
+    const back = await fields(A);
+    expect(back.textField.value).toBe('alpha!');
+    expect(back.tierField.value).toBe('wordsx');
+    expect(inspector.queryByRole('alert')).toBeNull();
+    await user.type(back.tierField, '{Backspace}');
+    await user.click(inspector.getByRole('button', { name: /^save$/i }));
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+    await select(/beta/);
+    await fields(B);
+    expect(inspector.queryByRole('alert')).toBeNull();
   });
 });
