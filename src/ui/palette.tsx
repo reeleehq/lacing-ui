@@ -4,11 +4,13 @@
 // in shadcn's <Command/> primitive (cmdk) for full fuzzy search + categories;
 // for now we use a controlled input + a filtered list. The same registry.
 //
-// Parameterized commands (those with a Zod `schema`) are listed but disabled:
-// the palette has no parameter-collection UI yet. Phase 3.3 of the original
-// wrapex skill set covers this in `13-wire-palette-params.md`.
+// A command that needs parameters runs when the selection holds all of them
+// (src/commands/selectionParams.ts). One that needs more is listed but
+// disabled: the palette has no parameter-collection UI yet. Phase 3.3 of the
+// original wrapex skill set covers this in `13-wire-palette-params.md`.
 
 import { registry } from '@/commands';
+import { paramsFromSelection } from '@/commands/selectionParams';
 import { useUiStore } from '@/stores/ui';
 import { Button } from '@/ui/button';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 export function CommandPalette() {
   const open = useUiStore((s) => s.paletteOpen);
   const setOpen = useUiStore((s) => s.setPaletteOpen);
+  const selection = useUiStore((s) => s.selection);
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -42,12 +45,14 @@ export function CommandPalette() {
     }
   }, [open]);
 
+  // What is available depends on the app's state, so it is read again each time the palette opens.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: open and selection are triggers.
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const all = registry.listAvailable();
     if (!q) return all.slice(0, 20);
     return all.filter((c) => `${c.label} ${c.category}`.toLowerCase().includes(q)).slice(0, 20);
-  }, [query]);
+  }, [query, open, selection]);
 
   if (!open) return null;
 
@@ -80,16 +85,17 @@ export function CommandPalette() {
             </li>
           ) : (
             matches.map((cmd) => {
-              const parameterized = cmd.schema !== undefined;
+              const from = paramsFromSelection(cmd, selection);
               return (
                 <li key={cmd.id}>
                   <button
                     type="button"
-                    disabled={parameterized}
+                    disabled={!from.runnable}
                     onClick={async () => {
+                      if (!from.runnable) return;
                       setOpen(false);
                       try {
-                        await registry.execute(cmd.id, undefined, { source: 'palette' });
+                        await registry.execute(cmd.id, from.params, { source: 'palette' });
                       } catch {
                         // Middleware logs; nothing more to do here.
                       }
@@ -100,7 +106,7 @@ export function CommandPalette() {
                       <span className="text-muted-foreground text-xs">{cmd.category} · </span>
                       {cmd.label}
                     </span>
-                    {parameterized && (
+                    {!from.runnable && (
                       <span className="text-xs text-muted-foreground">(needs params)</span>
                     )}
                   </button>
