@@ -182,6 +182,7 @@ describe('single deletes are undoable', () => {
   it('blade: Undo removes the right half and gives the left one its interval back', async () => {
     server.use(...makeHandlers(seed()));
     const before = await list();
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     expect(
       (await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' })).success,
@@ -195,6 +196,7 @@ describe('single deletes are undoable', () => {
     server.use(...makeHandlers(seed()));
     const before = await list();
     server.use(http.post('/api/annotations', () => new HttpResponse('no', { status: 500 })));
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     const out = await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
     expect(out.success).toBe(false);
@@ -206,6 +208,7 @@ describe('single deletes are undoable', () => {
   it('blade: an Undo that fails half-way can be tried again', async () => {
     server.use(...makeHandlers(seed()));
     const before = await list();
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     useTransportStore.getState().setPlayhead(200_000);
     await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
     server.use(
@@ -227,6 +230,7 @@ describe('single deletes are undoable', () => {
         tiers,
       }),
     );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
     expect((await byId(A))?.confidence).toBe(1);
     // An edit made since stays.
@@ -248,6 +252,7 @@ describe('single deletes are undoable', () => {
         tiers,
       }),
     );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
     server.use(
       http.post('/api/annotations', () => new HttpResponse('no', { status: 500 }), { once: true }),
@@ -265,6 +270,7 @@ describe('single deletes are undoable', () => {
         tiers,
       }),
     );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
     const out = await registry.execute(
       'lacing.annotations.acceptAi',
       { id: A },
