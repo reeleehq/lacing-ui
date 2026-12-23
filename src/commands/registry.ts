@@ -63,6 +63,9 @@ const contextProvider = (): Partial<CommandContext> => ({
 /** The tag of a command that writes annotations or tiers. */
 export const WRITES = 'writes';
 
+/** The tag of a command on the selected annotation that takes the picked ones instead when there are any. */
+export const TAKES_PICKED = 'takes-picked';
+
 /** Have everything on screen read again after a write; one that failed may have done a part of it. */
 const refreshAfterWrites: CommandMiddleware = async (command, _params, _context, next) => {
   try {

@@ -1,6 +1,7 @@
 // Shortcuts and the palette run the commands that act on the selected annotation with its id.
 
 import App from '@/App';
+import { registry } from '@/commands';
 import type { Tier } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
 import { eventMatches } from '@/hooks/useKeyboardShortcuts';
@@ -11,7 +12,7 @@ import { useUiStore } from '@/stores/ui';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { getUndoOffers } from 'undo-toast';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -60,6 +61,8 @@ afterEach(() => {
   getUndoOffers().close();
   useUiStore.getState().setSelection({ kind: 'none' });
   useUiStore.getState().setPaletteOpen(false);
+  useUiStore.getState().clearPicked();
+  useUiStore.getState().setNotice(null);
   useTransportStore.setState({ playhead: 0, rate: 0, playing: false });
 });
 
@@ -79,12 +82,41 @@ describe('shortcuts on the selected annotation', () => {
 
   it('B blades it at the playhead, once however long the key is held', async () => {
     await open(A);
+    const execute = vi.spyOn(registry, 'execute');
     useTransportStore.getState().setPlayhead(500_000);
     fireEvent.keyDown(document.body, { key: 'b' });
     fireEvent.keyDown(document.body, { key: 'b', repeat: true });
     await waitFor(async () => expect(await ids()).toHaveLength(3));
+    expect(execute.mock.calls.map(([id]) => id)).toEqual(['lacing.timeline.blade']);
+    execute.mockRestore();
+  });
+
+  it('say why when they cannot be done', async () => {
+    await open(A);
+    useTransportStore.getState().setPlayhead(5_000_000);
+    fireEvent.keyDown(document.body, { key: 'b' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/playhead is outside/);
+  });
+
+  it('do nothing behind the open palette', async () => {
+    await open(A);
+    useUiStore.getState().setPaletteOpen(true);
+    const button = await screen.findByRole('button', { name: /Lift/ });
+    expect(fireEvent.keyDown(button, { key: 'Delete' })).toBe(true);
+    fireEvent.keyDown(document.body, { key: 'Backspace', shiftKey: true });
     await new Promise((done) => setTimeout(done, 50));
-    expect(await ids()).toHaveLength(3);
+    expect(await ids()).toEqual([A, B]);
+  });
+
+  it('with others picked, only the one that takes the picked ones runs', async () => {
+    await open(A);
+    useUiStore.getState().setPicked([B]);
+    fireEvent.keyDown(document.body, { key: 'Backspace', shiftKey: true });
+    fireEvent.keyDown(document.body, { key: 'X', ctrlKey: true, shiftKey: true });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(await ids()).toEqual([A, B]);
+    fireEvent.keyDown(document.body, { key: 'Delete' });
+    await waitFor(async () => expect(await ids()).toEqual([A]));
   });
 
   it('Ctrl+Shift+A accepts and Ctrl+Shift+X rejects', async () => {
@@ -118,7 +150,12 @@ describe('eventMatches', () => {
   it('leaves a plain key alone when a modifier is held', () => {
     for (const mac of [true, false]) {
       expect(eventMatches(press('b'), { key: 'B' }, mac)).toBe(true);
-      for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }])
+      for (const init of [
+        { ctrlKey: true },
+        { metaKey: true },
+        { altKey: true },
+        { shiftKey: true },
+      ])
         expect(eventMatches(press('b', init), { key: 'B' }, mac)).toBe(false);
     }
   });
@@ -148,6 +185,14 @@ describe('the palette', () => {
     expect(await find('select', /Select annotation/)).toBeDisabled();
     await user.click(await find('lift', /Lift/));
     await waitFor(async () => expect(await ids()).toEqual([B]));
+  });
+
+  it('says why when a command fails', async () => {
+    await open();
+    useUiStore.getState().setSelection({ kind: 'tier', name: 'words' }); // in use
+    const { user, find } = await openPalette();
+    await user.click(await find('tier', /Delete tier/));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Delete tier: .+/);
   });
 
   it('does the same for the selected tier', async () => {

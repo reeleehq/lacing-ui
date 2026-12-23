@@ -2,7 +2,8 @@
 // on macOS, Ctrl elsewhere. Only fires when no input/contenteditable has focus.
 
 import { registry } from '@/commands';
-import { paramsFromSelection } from '@/commands/selectionParams';
+import { paramsFromSelection, runOnSelection } from '@/commands/selectionParams';
+import { useUiStore } from '@/stores/ui';
 import type { CommandDefinition } from 'command-wrapex';
 import { useEffect } from 'react';
 
@@ -35,6 +36,8 @@ export function useKeyboardShortcuts(): void {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (isTypingTarget(event.target)) return;
+      // Taken already (Space picks up a timeline item), or meant for the palette in front.
+      if (event.defaultPrevented || useUiStore.getState().paletteOpen) return;
       for (const cmd of registry.list()) {
         if (cmd.keybinding && eventMatches(event, cmd.keybinding)) {
           if (!registry.isAvailable(cmd.id)) continue;
@@ -43,8 +46,7 @@ export function useKeyboardShortcuts(): void {
           event.preventDefault();
           // An edit of the selected annotation runs once per press, however long the key is held.
           if (event.repeat && from.params) return;
-          // Fire-and-forget — the registry middleware logs failures.
-          void registry.execute(cmd.id, from.params, { source: 'shortcut' });
+          void runOnSelection(cmd, 'shortcut');
           return;
         }
       }

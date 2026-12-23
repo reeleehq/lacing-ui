@@ -23,6 +23,9 @@ interface UiState {
   setPicked: (ids: readonly string[]) => void;
   clearPicked: () => void;
   bumpData: () => void;
+  /** Why the last shortcut or palette command did nothing, for the user to read. */
+  notice: string | null;
+  setNotice: (notice: string | null) => void;
   paletteOpen: boolean;
   lastListSize: number;
   setSelection: (s: Selection) => void;
@@ -53,6 +56,8 @@ export const useUiStore = create<UiState>((set) => ({
   setPicked: (ids) => set({ picked: [...ids] }),
   clearPicked: () => set({ picked: [], anchor: null }),
   bumpData: () => set((s) => ({ dataVersion: s.dataVersion + 1 })),
+  notice: null,
+  setNotice: (notice) => set({ notice }),
   paletteOpen: false,
   lastListSize: 0,
   setSelection: (selection) => set({ selection }),

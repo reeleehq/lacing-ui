@@ -10,7 +10,7 @@
 // original wrapex skill set covers this in `13-wire-palette-params.md`.
 
 import { registry } from '@/commands';
-import { paramsFromSelection } from '@/commands/selectionParams';
+import { paramsFromSelection, runOnSelection } from '@/commands/selectionParams';
 import { useUiStore } from '@/stores/ui';
 import { Button } from '@/ui/button';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -19,6 +19,7 @@ export function CommandPalette() {
   const open = useUiStore((s) => s.paletteOpen);
   const setOpen = useUiStore((s) => s.setPaletteOpen);
   const selection = useUiStore((s) => s.selection);
+  const picked = useUiStore((s) => s.picked);
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -46,13 +47,13 @@ export function CommandPalette() {
   }, [open]);
 
   // What is available depends on the app's state, so it is read again each time the palette opens.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: open and selection are triggers.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: open, selection and picked are triggers.
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const all = registry.listAvailable();
     if (!q) return all.slice(0, 20);
     return all.filter((c) => `${c.label} ${c.category}`.toLowerCase().includes(q)).slice(0, 20);
-  }, [query, open, selection]);
+  }, [query, open, selection, picked]);
 
   if (!open) return null;
 
@@ -85,20 +86,15 @@ export function CommandPalette() {
             </li>
           ) : (
             matches.map((cmd) => {
-              const from = paramsFromSelection(cmd, selection);
+              const from = paramsFromSelection(cmd);
               return (
                 <li key={cmd.id}>
                   <button
                     type="button"
                     disabled={!from.runnable}
-                    onClick={async () => {
-                      if (!from.runnable) return;
+                    onClick={() => {
                       setOpen(false);
-                      try {
-                        await registry.execute(cmd.id, from.params, { source: 'palette' });
-                      } catch {
-                        // Middleware logs; nothing more to do here.
-                      }
+                      void runOnSelection(cmd, 'palette');
                     }}
                     className="w-full text-left px-4 py-2 text-sm hover:bg-accent hover:text-accent-foreground disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between gap-2"
                   >
@@ -107,7 +103,7 @@ export function CommandPalette() {
                       {cmd.label}
                     </span>
                     {!from.runnable && (
-                      <span className="text-xs text-muted-foreground">(needs params)</span>
+                      <span className="text-xs text-muted-foreground">({from.why})</span>
                     )}
                   </button>
                 </li>

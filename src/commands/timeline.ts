@@ -15,7 +15,7 @@ import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
 import { deleteWithUndo } from './annotations';
 import { deletePicked } from './bulk';
-import { WRITES } from './registry';
+import { TAKES_PICKED, WRITES } from './registry';
 
 // --- helpers --------------------------------------------------------------
 
@@ -84,7 +84,7 @@ export const liftCmd = defineCommand({
   id: 'lacing.timeline.lift',
   label: 'Lift (delete, keep gap)',
   category: 'Timeline',
-  tags: [WRITES],
+  tags: [WRITES, TAKES_PICKED],
   description: 'Delete the selected annotation. Other annotations on the same tier do not move.',
   schema: z.object({ id: z.guid() }),
   keybinding: { key: 'Delete' },
