@@ -101,7 +101,7 @@ describe('shortcuts on the selected annotation', () => {
   it('do nothing behind the open palette', async () => {
     await open(A);
     useUiStore.getState().setPaletteOpen(true);
-    const button = await screen.findByRole('button', { name: /Lift/ });
+    const button = await screen.findByRole('button', { name: /Delete annotation/ });
     expect(fireEvent.keyDown(button, { key: 'Delete' })).toBe(true);
     fireEvent.keyDown(document.body, { key: 'Backspace', shiftKey: true });
     await new Promise((done) => setTimeout(done, 50));
