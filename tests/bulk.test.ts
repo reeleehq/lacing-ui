@@ -59,9 +59,17 @@ afterEach(() => {
 });
 
 const list = async () => (await (await fetch('/api/annotations')).json()) as Annotation[];
-/** What a person made: a patch also has the server write out the empty fields of a provenance. */
+/** Every field that is not empty: a patch also has the server write out the empty ones of a provenance. */
 const contents = async () =>
-  (await list()).map(({ id, tier: name, reference, body }) => ({ id, name, reference, body }));
+  JSON.parse(JSON.stringify(await list(), (_, value) => value ?? undefined)) as Annotation[];
+/** The list as a server gives it that has more records than it answers with at once. */
+const cutList = () => {
+  let isCut = true;
+  server.use(http.get('/api/annotations', () => (isCut ? HttpResponse.json([]) : undefined)));
+  return () => {
+    isCut = false;
+  };
+};
 const byId = async (id: string) => (await list()).find((x) => x.id === id);
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -208,6 +216,30 @@ describe('single deletes are undoable', () => {
     expect(await contents()).toEqual(before);
   });
 
+  it('blade: Undo finds the right half when the list does not hold it, or its answer was lost', async () => {
+    for (const isLost of [false, true]) {
+      server.use(...makeHandlers(seed()));
+      const before = await contents();
+      const { annotationsProvider } = await import('@/store/factories');
+      const real = annotationsProvider.create.bind(annotationsProvider);
+      const spy = vi.spyOn(annotationsProvider, 'create').mockImplementation(async (data) => {
+        const made = await real(data);
+        if (isLost) throw new Error('the answer was lost');
+        return made;
+      });
+      useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+      useTransportStore.getState().setPlayhead(200_000);
+      const out = await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
+      spy.mockRestore();
+      expect(out.success).toBe(!isLost);
+      expect(await list()).toHaveLength(4);
+      const showAll = cutList();
+      expect(await getUndoOffers().undo()).toBe(true);
+      showAll();
+      expect(await contents()).toEqual(before);
+    }
+  });
+
   it('blade: an Undo that fails half-way can be tried again', async () => {
     server.use(...makeHandlers(seed()));
     const before = await contents();
@@ -263,6 +295,39 @@ describe('single deletes are undoable', () => {
     expect(await getUndoOffers().undo()).toBe(false);
     expect(await getUndoOffers().undo()).toBe(true);
     expect(await byId(A)).toMatchObject({ confidence: null, body: { text: 'a' } });
+  });
+
+  it('accept: what was edited after an Undo that failed, or that the palette did, stays', async () => {
+    const { tiers } = seed();
+    const edit = (patch: object) =>
+      registry.execute('lacing.annotations.update', { id: A, patch }, { source: 'test' });
+    const start = async () => {
+      server.use(
+        ...makeHandlers({
+          annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: null }],
+          tiers,
+        }),
+      );
+      useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+      await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    };
+    await start();
+    server.use(
+      http.delete('/api/annotations/:id', () => new HttpResponse('no', { status: 500 }), {
+        once: true,
+      }),
+    );
+    expect(await getUndoOffers().undo()).toBe(false);
+    await edit({ body: { text: 'edited' } });
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await byId(A)).toMatchObject({ confidence: null, body: { text: 'edited' } });
+
+    await start();
+    const toast = getUndoOffers();
+    await registry.execute('lacing.history.undo', undefined, { source: 'test' });
+    await edit({ confidence: 0.7, body: { text: 'edited' } });
+    await toast.undo();
+    expect(await byId(A)).toMatchObject({ confidence: 0.7, body: { text: 'edited' } });
   });
 
   it('accept: one accepted already offers no Undo', async () => {

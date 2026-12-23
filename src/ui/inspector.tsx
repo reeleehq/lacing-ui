@@ -18,6 +18,7 @@ import { annotationCollection } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
 import { cn } from '@/lib/utils';
 import { annotationsProvider } from '@/store/factories';
+import { isGone } from '@/store/lacing-rest';
 import { useUiStore } from '@/stores/ui';
 import { type BodySchemaUri, bodySchemas } from '@/types/generated';
 import { Button } from '@/ui/button';
@@ -73,7 +74,6 @@ const CHANGED = 'changed elsewhere since you began';
 /** The annotation was changed elsewhere; saving again unasked would write over that. */
 const isConflict = (message: string | null) =>
   message !== null && (message.startsWith('412') || message.endsWith(CHANGED));
-const isGone = (message: string) => message.startsWith('404');
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const mapEdits = (fields: Record<string, FieldEdit>) =>
