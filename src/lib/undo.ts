@@ -77,24 +77,27 @@ export async function undoable<D>({
     error = e instanceof Error ? e.message : String(e);
   }
   if (isEmpty(done)) return { ok: false, error: error ?? 'Nothing to do.' };
-  let isUndone = false;
+  /** The Undo that runs or was done: asked for again (the toast's after the palette's), it is the same one, so what was edited since stays. */
+  let undoing: Promise<boolean> | undefined;
   const entry: HistoryEntry = {
     message: `${message(done)}${error ? ` (stopped part-way: ${error})` : ''}`,
-    undo: async () => {
-      // Taken back from the palette while its toast was open, or the other way round: what was
-      // edited since stays.
-      if (isUndone) return true;
-      try {
-        await undo(done);
-        isUndone = true;
-        history.splice(history.indexOf(entry), 1);
-        return true;
-      } catch {
-        return false; // shown as a failed undo, with Try again
-      } finally {
-        useUiStore.getState().bumpData();
-      }
+    undo: () => {
+      undoing ??= takeBack();
+      return undoing;
     },
+  };
+  const takeBack = async () => {
+    try {
+      await undo(done);
+      const at = history.indexOf(entry); // none when newer ones pushed it out
+      if (at >= 0) history.splice(at, 1);
+      return true;
+    } catch {
+      undoing = undefined;
+      return false; // shown as a failed undo, with Try again
+    } finally {
+      useUiStore.getState().bumpData();
+    }
   };
   history.push(entry);
   if (history.length > HISTORY_MAX) history.shift();
@@ -141,11 +144,17 @@ export async function readIfThere(id: string): Promise<Annotation | undefined> {
   }
 }
 
-/** Write fields back as they were, per annotation. */
+/** Write fields back as they were, per annotation; one that is gone (deleted elsewhere) has none to write back. */
 export async function restoreFields(
   before: readonly { id: string; patch: Partial<Annotation> }[],
 ): Promise<void> {
-  for (const { id, patch } of before) await annotationsProvider.update(id, patch);
+  for (const { id, patch } of before) {
+    try {
+      await annotationsProvider.update(id, patch);
+    } catch (error) {
+      if (!isGone(error)) throw error;
+    }
+  }
 }
 
 /** Delete annotations with one Undo that re-creates them: the one delete-and-inverse pair (a soft delete replaces it here). */

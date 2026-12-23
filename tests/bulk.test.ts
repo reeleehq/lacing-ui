@@ -330,6 +330,47 @@ describe('single deletes are undoable', () => {
     expect(await byId(A)).toMatchObject({ confidence: 0.7, body: { text: 'edited' } });
   });
 
+  it('accept: two Undos at once take back one action, and the older one can still be taken back', async () => {
+    const { tiers } = seed();
+    const annotations = [A, B].map((id) => ({
+      ...ann(id, 'words', 0, 500_000, 'a'),
+      confidence: 0.4,
+    }));
+    server.use(...makeHandlers({ annotations, tiers }));
+    const undo = () => registry.execute('lacing.history.undo', undefined, { source: 'test' });
+    for (const id of [A, B]) {
+      useUiStore.getState().setSelection({ kind: 'annotation', id });
+      await registry.execute('lacing.annotations.acceptAi', { id }, { source: 'test' });
+    }
+    await Promise.all([undo(), undo()]);
+    expect([(await byId(A))?.confidence, (await byId(B))?.confidence]).toEqual([1, 0.4]);
+    expect((await undo()).success).toBe(true);
+    expect((await byId(A))?.confidence).toBe(0.4);
+  });
+
+  it.each([0.4, null])(
+    'accept: one that was deleted elsewhere does not keep older actions from being taken back: %s',
+    async (confidence) => {
+      const { tiers } = seed();
+      const annotations = [
+        { ...ann(A, 'words', 0, 500_000, 'a'), confidence: 0.4 },
+        { ...ann(B, 'words', 0, 500_000, 'b'), confidence },
+      ];
+      server.use(...makeHandlers({ annotations, tiers }));
+      for (const id of [A, B]) {
+        useUiStore.getState().setSelection({ kind: 'annotation', id });
+        await registry.execute('lacing.annotations.acceptAi', { id }, { source: 'test' });
+      }
+      const { annotationsProvider } = await import('@/store/factories');
+      await annotationsProvider.delete(B);
+      const undo = () => registry.execute('lacing.history.undo', undefined, { source: 'test' });
+      await undo();
+      expect(await byId(B)).toBeUndefined();
+      expect((await undo()).success).toBe(true);
+      expect((await byId(A))?.confidence).toBe(0.4);
+    },
+  );
+
   it('accept: one accepted already offers no Undo', async () => {
     const { tiers } = seed();
     server.use(

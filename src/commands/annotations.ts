@@ -107,9 +107,10 @@ export const acceptAiSuggestionCmd = defineCommand({
         if (now && now.confidence !== ACCEPTED) return; // no longer accepted: nothing to take back
         if (confidence != null) return restoreFields([{ id, patch: { confidence } }]);
         // The server reads a null in a patch as "leave it": only a new record has no confidence.
-        // Kept for Try again, for when the record is deleted and cannot be made again.
+        // Kept for Try again, for when the record is deleted and cannot be made again. (Deleted by someone else
+        // after an Undo that failed before it got that far, it comes back too: the two cannot be told apart.)
         done.current = now ?? done.current;
-        if (!done.current) throw new Error(`annotation ${id} is gone`);
+        if (!done.current) return; // deleted elsewhere
         await removeMade(id);
         await recreate([{ ...done.current, confidence: null }]);
       },
