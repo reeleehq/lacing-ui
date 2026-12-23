@@ -60,7 +60,7 @@ export const useUiStore = create<UiState>((set) => ({
   setNotice: (notice) => set({ notice }),
   paletteOpen: false,
   lastListSize: 0,
-  setSelection: (selection) => set({ selection }),
+  setSelection: (selection) => set({ selection, notice: null }),
   setPaletteOpen: (open) => set({ paletteOpen: open }),
   togglePalette: () => set((s) => ({ paletteOpen: !s.paletteOpen })),
   setLastListSize: (n) => set({ lastListSize: n }),

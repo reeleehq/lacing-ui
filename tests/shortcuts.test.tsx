@@ -98,6 +98,16 @@ describe('shortcuts on the selected annotation', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/playhead is outside/);
   });
 
+  it('leave a key that was handled already', async () => {
+    await open(A);
+    const handled = (e: Event) => e.preventDefault();
+    document.body.addEventListener('keydown', handled);
+    fireEvent.keyDown(document.body, { key: 'Delete' });
+    document.body.removeEventListener('keydown', handled);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(await ids()).toEqual([A, B]);
+  });
+
   it('do nothing behind the open palette', async () => {
     await open(A);
     useUiStore.getState().setPaletteOpen(true);
@@ -115,6 +125,7 @@ describe('shortcuts on the selected annotation', () => {
     fireEvent.keyDown(document.body, { key: 'X', ctrlKey: true, shiftKey: true });
     await new Promise((done) => setTimeout(done, 50));
     expect(await ids()).toEqual([A, B]);
+    expect(screen.getByRole('alert')).toHaveTextContent(/one annotation at a time/);
     fireEvent.keyDown(document.body, { key: 'Delete' });
     await waitFor(async () => expect(await ids()).toEqual([A]));
   });

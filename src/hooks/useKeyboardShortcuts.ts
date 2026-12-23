@@ -42,10 +42,13 @@ export function useKeyboardShortcuts(): void {
         if (cmd.keybinding && eventMatches(event, cmd.keybinding)) {
           if (!registry.isAvailable(cmd.id)) continue;
           const from = paramsFromSelection(cmd);
-          if (!from.runnable) continue;
+          if (!from.runnable) {
+            if (from.say) useUiStore.getState().setNotice(`${cmd.label}: ${from.why}`);
+            continue;
+          }
           event.preventDefault();
-          // An edit of the selected annotation runs once per press, however long the key is held.
-          if (event.repeat && from.params) return;
+          // An edit of the selection, and Escape (the press that closed the palette), once per press.
+          if (event.repeat && (from.params || event.key === 'Escape')) return;
           void runOnSelection(cmd, 'shortcut');
           return;
         }
