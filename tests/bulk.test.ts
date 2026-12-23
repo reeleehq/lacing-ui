@@ -220,8 +220,13 @@ describe('single deletes are undoable', () => {
   });
 
   it.each([0.4, 0, null])('accept: Undo restores the confidence it had: %s', async (confidence) => {
-    const { annotations, tiers } = seed();
-    server.use(...makeHandlers({ annotations: [{ ...annotations[0], confidence }], tiers }));
+    const { tiers } = seed();
+    server.use(
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence }],
+        tiers,
+      }),
+    );
     await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
     expect((await byId(A))?.confidence).toBe(1);
     // An edit made since stays.
@@ -236,9 +241,12 @@ describe('single deletes are undoable', () => {
   });
 
   it('accept: the Undo of one that had no confidence keeps the record when it fails half-way', async () => {
-    const { annotations, tiers } = seed();
+    const { tiers } = seed();
     server.use(
-      ...makeHandlers({ annotations: [{ ...annotations[0], confidence: null }], tiers }),
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: null }],
+        tiers,
+      }),
     );
     await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
     server.use(
@@ -250,9 +258,18 @@ describe('single deletes are undoable', () => {
   });
 
   it('accept: one accepted already offers no Undo', async () => {
-    const { annotations, tiers } = seed();
-    server.use(...makeHandlers({ annotations: [{ ...annotations[0], confidence: 1 }], tiers }));
-    const out = await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    const { tiers } = seed();
+    server.use(
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: 1 }],
+        tiers,
+      }),
+    );
+    const out = await registry.execute(
+      'lacing.annotations.acceptAi',
+      { id: A },
+      { source: 'test' },
+    );
     expect(out.success).toBe(true);
     expect(getUndoOffers().current()).toBeFalsy();
   });
