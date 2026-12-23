@@ -1,8 +1,9 @@
 // Single command registry per app instance.
 //
 // Default middleware = error boundary + logging + validation. Innermost, so
-// that a call the validation refuses costs nothing, one middleware has the app read its data again after a command tagged `WRITES`. Telemetry will
-// be a separate middleware once OpenTelemetry is wired (Phase 5).
+// that a call the validation refuses costs nothing, one more has the app read
+// its data again after a command tagged `WRITES`. Telemetry will be a separate
+// middleware once OpenTelemetry is wired (Phase 5).
 //
 // `evaluateWhen` reads boolean flags out of a tiny app-context object that the
 // `contextProvider` rebuilds on every execute() — so when-clauses always see
