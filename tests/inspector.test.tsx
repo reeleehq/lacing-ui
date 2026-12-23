@@ -5,6 +5,7 @@
 // shows the new value.
 
 import App from '@/App';
+import { registry } from '@/commands';
 import type { Tier } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
 import { makeHandlers } from '@/mocks/handlers';
@@ -14,6 +15,7 @@ import { useUiStore } from '@/stores/ui';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, delay } from 'msw';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 afterEach(() => {
@@ -134,7 +136,7 @@ describe('Inspector: an edit left before it was saved', () => {
   const B = '44444444-4444-4444-8444-444444444444';
 
   /** The app with annotations "alpha" and "beta"; `writes` collects what each PATCH sent. */
-  async function open({ patchDelay = 0 } = {}) {
+  async function open({ patchDelay = 0, strict = false } = {}) {
     const writes: { id: string; body?: { text?: string }; tier?: string }[] = [];
     server.use(
       http.patch('/api/annotations/:id', async ({ request, params }) => {
@@ -149,9 +151,18 @@ describe('Inspector: an edit left before it was saved', () => {
       }),
     );
     const user = userEvent.setup();
-    render(<App />);
+    render(
+      strict ? (
+        <StrictMode>
+          <App />
+        </StrictMode>
+      ) : (
+        <App />
+      ),
+    );
     const list = within(await screen.findByRole('list', { name: 'Annotation list' }));
-    const select = async (text: RegExp) => user.click(await list.findByRole('button', { name: text }));
+    const select = async (text: RegExp) =>
+      user.click(await list.findByRole('button', { name: text }));
     const inspector = within(screen.getByRole('complementary', { name: 'Inspector' }));
     const fields = async (id: string) => {
       await inspector.findByText(id);
@@ -207,27 +218,84 @@ describe('Inspector: an edit left before it was saved', () => {
     expect((await fields(A)).textField.value).toBe('alpha!');
   });
 
-  it('is kept and said to be unsaved when the server refuses it', async () => {
+  it.each([false, true])(
+    'is kept and said to be unsaved when the server refuses it (strict mode: %s)',
+    async (strict) => {
+      const { user, select, inspector, fields, stored } = await open({ strict });
+      await select(/alpha/);
+      const { tierField, textField } = await fields(A);
+      await user.type(textField, '!');
+      await user.type(tierField, 'x'); // no such tier
+      await select(/beta/);
+      await fields(B);
+      expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved/);
+      expect((await stored(A)).body.text).toBe('alpha');
+
+      await user.click(inspector.getByRole('button', { name: /go back to it/i }));
+      const back = await fields(A);
+      expect(back.textField.value).toBe('alpha!');
+      expect(back.tierField.value).toBe('wordsx');
+      expect(inspector.queryByRole('alert')).toBeNull();
+      await user.type(back.tierField, '{Backspace}');
+      await user.click(inspector.getByRole('button', { name: /^save$/i }));
+      await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+      await select(/beta/);
+      await fields(B);
+      expect(inspector.queryByRole('alert')).toBeNull();
+    },
+  );
+
+  it('is not put over a change made elsewhere', async () => {
     const { user, select, inspector, fields, stored } = await open();
     await select(/alpha/);
-    const { tierField, textField } = await fields(A);
+    const { textField } = await fields(A);
+    await fetch(`/api/annotations/${A}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'if-match': '*' },
+      body: JSON.stringify({ body: { text: 'theirs' } }),
+    });
     await user.type(textField, '!');
-    await user.type(tierField, 'x'); // no such tier
-    await select(/beta/);
-    await fields(B);
-    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved/);
-    expect((await stored(A)).body.text).toBe('alpha');
-
-    await user.click(inspector.getByRole('button', { name: /go back to it/i }));
-    const back = await fields(A);
-    expect(back.textField.value).toBe('alpha!');
-    expect(back.tierField.value).toBe('wordsx');
-    expect(inspector.queryByRole('alert')).toBeNull();
-    await user.type(back.tierField, '{Backspace}');
     await user.click(inspector.getByRole('button', { name: /^save$/i }));
-    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+    await inspector.findByText(/412/);
     await select(/beta/);
     await fields(B);
+    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*was not saved.*412/);
+    expect((await stored(A)).body.text).toBe('theirs');
+  });
+
+  it('leaves the fields it did not touch as they are now', async () => {
+    const { user, select, fields, stored } = await open();
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    await select(/beta/);
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
+    expect((await stored(A)).confidence).toBe(1);
+  });
+
+  it('stays in the form when the annotation is read again', async () => {
+    const { user, select, inspector, fields } = await open();
+    await select(/alpha/);
+    const { textField } = await fields(A);
+    await user.type(textField, '!');
+    await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    useUiStore.getState().bumpData();
+    await waitFor(() => expect(inspector.getByRole('spinbutton')).toHaveValue(1));
+    expect(textField).toBeInTheDocument(); // the same field, still in focus
+    expect(textField).toHaveFocus();
+    expect(textField.value).toBe('alpha!');
+  });
+
+  it('typed while the last one is being saved is saved too', async () => {
+    const { user, select, inspector, fields, stored } = await open({ patchDelay: 100 });
+    await select(/alpha/);
+    const { textField } = await fields(A);
+    await user.type(textField, '!');
+    await user.click(inspector.getByRole('button', { name: /^save$/i }));
+    await user.type(textField, '?');
+    await select(/beta/);
+    await fields(B);
+    await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!?'));
     expect(inspector.queryByRole('alert')).toBeNull();
   });
 });

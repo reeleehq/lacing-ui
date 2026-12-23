@@ -7,14 +7,16 @@
 // tier or nothing gets selected) commits at once. Manual Save still works and
 // short-circuits the timer.
 //
-// `Inspector` loads the selected annotation and keeps what must outlive one
-// editor: the saves still running and the edits that could not be saved.
-// `AnnotationEditor` holds the draft, one instance per annotation (`key`), so
-// a save that ends late can never touch another annotation's draft.
+// `Inspector` holds the selected annotation as last read, and what must outlive
+// one editor: the saves still running and the edits that could not be saved.
+// `AnnotationEditor` holds the edited fields, one instance per annotation
+// (`key`), so a save that ends late never touches another annotation's edits
+// and reading the annotation again never touches its own.
 
 import { registry } from '@/commands';
 import { annotationCollection } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
+import { cn } from '@/lib/utils';
 import { annotationsProvider } from '@/store/factories';
 import { useUiStore } from '@/stores/ui';
 import { type BodySchemaUri, bodySchemas } from '@/types/generated';
@@ -41,68 +43,92 @@ function bodyCollectionFor(uri: string): CollectionDefinition<z.ZodObject<z.ZodR
   return collection;
 }
 
-function envelopeDraft(a: Annotation): Record<string, unknown> {
-  return { tier: a.tier, confidence: a.confidence ?? null };
-}
-
-function isDirty(
-  annotation: Annotation,
-  draft: Record<string, unknown>,
-  bodyDraft: Record<string, unknown>,
-): boolean {
-  const env = envelopeDraft(annotation);
-  if (env.tier !== draft.tier) return true;
-  if ((env.confidence ?? null) !== (draft.confidence ?? null)) return true;
-  // Shallow compare on body — annotations are frozen so reference equality
-  // wouldn't help; JSON is fine for the sizes we deal with.
-  return JSON.stringify(annotation.body) !== JSON.stringify(bodyDraft);
-}
-
-/** What the form edits: the envelope fields and the body. */
-interface Draft {
+/** The fields changed in the form, and only those: a save must not put back what others changed. */
+interface Edits {
   envelope: Record<string, unknown>;
   body: Record<string, unknown>;
 }
 
-/** An edit left behind by a change of selection that the server refused. */
+const NO_EDITS: Edits = { envelope: {}, body: {} };
+
+/** An edit left behind by a change of selection that could not be saved. */
 interface UnsavedEdit {
   id: string;
-  draft: Draft;
+  /** The annotation's text, to name it by. */
+  label: string;
+  edits: Edits;
   message: string;
 }
 
-const draftOf = (a: Annotation): Draft => ({ envelope: envelopeDraft(a), body: { ...a.body } });
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** The annotation was changed elsewhere since it was read; saving again would write over that. */
+const isConflict = (message: string | null) => message?.startsWith('412') ?? false;
+const isGone = (message: string) => message.startsWith('404');
 
-/** Write a draft to its annotation, which may no longer be the selected one. */
-async function persist(id: string, draft: Draft): Promise<void> {
-  const patch = { ...draft.envelope, body: draft.body };
+/** The form's values: the edits over the annotation. */
+const valuesOf = (a: Annotation, edits: Edits): Edits => ({
+  envelope: { tier: a.tier, confidence: a.confidence ?? null, ...edits.envelope },
+  body: { ...a.body, ...edits.body },
+});
+
+const isDirty = (a: Annotation, edits: Edits) =>
+  JSON.stringify(valuesOf(a, edits)) !== JSON.stringify(valuesOf(a, NO_EDITS));
+
+/** `edits` without those that `sent` held as they still are: what was typed while it was saved. */
+const without = (edits: Edits, sent: Edits): Edits => {
+  const rest = (now: Record<string, unknown>, then: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(now).filter(([k, v]) => !(k in then && then[k] === v)));
+  return {
+    envelope: rest(edits.envelope, sent.envelope),
+    body: rest(edits.body, sent.body),
+  };
+};
+
+/** Write edits to their annotation, which may no longer be the selected one, and return it as stored. */
+async function persist(id: string, annotation: Annotation, edits: Edits): Promise<Annotation> {
+  const patch: Record<string, unknown> = { ...edits.envelope };
+  if (Object.keys(edits.body).length) patch.body = { ...annotation.body, ...edits.body };
   // The update command needs an annotation in focus; an edit left for a tier or for nothing has none.
-  if (registry.isAvailable('lacing.annotations.update')) {
-    const result = await registry.execute(
-      'lacing.annotations.update',
-      { id, patch },
-      { source: 'inspector' },
-    );
-    if (!result.success) throw new Error(result.message ?? 'update failed');
-  } else {
-    await annotationsProvider.update(id, patch as Partial<Annotation>);
-  }
+  if (!registry.isAvailable('lacing.annotations.update'))
+    return annotationsProvider.update(id, patch as Partial<Annotation>);
+  const result = await registry.execute(
+    'lacing.annotations.update',
+    { id, patch },
+    { source: 'inspector' },
+  );
+  if (!result.success) throw new Error(result.message ?? 'update failed');
+  return result.data as Annotation;
 }
 
+type Save = (id: string, annotation: Annotation, edits: Edits) => Promise<void>;
+
 export function Inspector() {
-  const selectedId = useUiStore((s) => (s.selection.kind === 'annotation' ? s.selection.id : null));
-  const [annotation, setAnnotation] = useState<Annotation | null>(null);
+  const selection = useUiStore((s) => s.selection);
+  const selectedId = selection.kind === 'annotation' ? selection.id : null;
+  const dataVersion = useUiStore((s) => s.dataVersion);
+  const [loaded, setLoaded] = useState<{ id: string; annotation: Annotation } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsaved, setUnsaved] = useState<UnsavedEdit[]>([]);
-  // The last save of each annotation, so that saves of one run in turn (each needs the ETag the one
-  // before it got) and loading it again waits for them.
-  const saves = useRef(new Map<string, Promise<unknown>>());
+  // The save running for each annotation, so that saves of one run in turn (each needs the ETag the
+  // one before it got) and reading it again waits for them.
+  const saves = useRef(new Map<string, { edits: Edits; run: Promise<void> }>());
 
-  const save = useCallback((id: string, draft: Draft): Promise<void> => {
-    const before = saves.current.get(id) ?? Promise.resolve();
-    const run = before.catch(() => undefined).then(() => persist(id, draft));
-    saves.current.set(id, run);
+  const save = useCallback<Save>((id, annotation, edits) => {
+    const before = saves.current.get(id);
+    if (before?.edits === edits) return before.run; // being saved already
+    const run = (async () => {
+      // An edit typed over an outdated annotation is outdated too; any other failure is not its own.
+      await before?.run.catch((e: unknown) => {
+        if (isConflict(messageOf(e))) throw e;
+      });
+      const updated = await persist(id, annotation, edits);
+      setLoaded((now) => (now?.id === id ? { id, annotation: updated } : now));
+    })().finally(() => {
+      if (saves.current.get(id)?.edits === edits) saves.current.delete(id);
+      // Saved, or outdated: either way what is shown must be read again.
+      useUiStore.getState().bumpData();
+    });
+    saves.current.set(id, { edits, run });
     return run;
   }, []);
 
@@ -111,61 +137,57 @@ export function Inspector() {
       setUnsaved((all) => (all.some((u) => u.id === id) ? all.filter((u) => u.id !== id) : all)),
     [],
   );
-
-  /** Save an edit whose editor has gone; one that is refused is kept, to go back to. */
-  const saveLeft = useCallback(
-    (id: string, draft: Draft) => {
-      save(id, draft)
-        .then(() => useUiStore.getState().bumpData())
-        .catch((e: unknown) => {
-          const message = messageOf(e);
-          if (message.startsWith('404')) return; // deleted meanwhile: nothing left to save it on
-          setUnsaved((all) => [...all.filter((u) => u.id !== id), { id, draft, message }]);
-        });
-    },
-    [save],
+  const keep = useCallback(
+    (edit: UnsavedEdit) => setUnsaved((all) => [...all.filter((u) => u.id !== edit.id), edit]),
+    [],
   );
 
+  // Read the selected annotation, and again when any data changed. The one shown stays until the
+  // new one is there, so its editor and the edits in it stay too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: selection and dataVersion are triggers.
   useEffect(() => {
-    setAnnotation(null);
-    setError(null);
     if (selectedId === null) return;
     let cancelled = false;
     (async () => {
-      await saves.current.get(selectedId)?.catch(() => undefined);
+      await saves.current.get(selectedId)?.run.catch(() => undefined);
       return annotationsProvider.getOne(selectedId);
     })()
-      .then((a) => {
-        if (!cancelled) setAnnotation(a);
+      .then((annotation) => {
+        if (cancelled) return;
+        setLoaded({ id: selectedId, annotation });
+        setError(null);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(messageOf(e));
+        if (cancelled) return;
+        const message = messageOf(e);
+        setError(isGone(message) ? 'this annotation no longer exists' : message);
+        if (isGone(message)) setLoaded(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selection, selectedId, dataVersion]);
 
-  const loaded = annotation && annotation.id === selectedId ? annotation : null;
+  const shown = loaded?.id === selectedId ? loaded : null;
 
   return (
     <aside
       aria-label="Inspector"
-      className={
-        loaded
-          ? 'rounded-lg border p-4 flex flex-col gap-4'
-          : 'rounded-lg border p-4 text-xs text-muted-foreground flex flex-col gap-4'
-      }
+      className={cn(
+        'rounded-lg border p-4 flex flex-col gap-4',
+        !shown && 'text-xs text-muted-foreground',
+      )}
     >
       <UnsavedEdits edits={unsaved.filter((u) => u.id !== selectedId)} onDiscard={forget} />
-      {loaded ? (
+      {shown ? (
         <AnnotationEditor
-          key={loaded.id}
-          loaded={loaded}
-          left={unsaved.find((u) => u.id === loaded.id)}
-          onRestored={forget}
+          key={shown.id}
+          id={shown.id}
+          annotation={shown.annotation}
+          left={unsaved.find((u) => u.id === shown.id)}
           save={save}
-          saveLeft={saveLeft}
+          keep={keep}
+          forget={forget}
         />
       ) : (
         <p>
@@ -190,7 +212,7 @@ function UnsavedEdits({
       {edits.map((u) => (
         <li key={u.id} role="alert" className="rounded-md border p-2 flex flex-col gap-2">
           <span className="text-destructive">
-            Your edit to “{String(u.draft.body.text ?? u.id)}” was not saved: {u.message}
+            Your edit to “{u.label}” was not saved: {u.message}
           </span>
           <span className="flex gap-2">
             <Button
@@ -217,61 +239,73 @@ function UnsavedEdits({
 }
 
 interface AnnotationEditorProps {
-  loaded: Annotation;
-  /** An edit of this annotation that could not be saved when it was left: the draft starts from it. */
+  id: string;
+  annotation: Annotation;
+  /** Edits of this annotation that could not be saved when it was left: the form starts from them. */
   left: UnsavedEdit | undefined;
-  onRestored: (id: string) => void;
-  save: (id: string, draft: Draft) => Promise<void>;
-  saveLeft: (id: string, draft: Draft) => void;
+  save: Save;
+  keep: (edit: UnsavedEdit) => void;
+  forget: (id: string) => void;
 }
 
-function AnnotationEditor({ loaded, left, onRestored, save, saveLeft }: AnnotationEditorProps) {
-  const [annotation, setAnnotation] = useState(loaded);
-  const [draft, setDraft] = useState<Draft>(() => left?.draft ?? draftOf(loaded));
+function AnnotationEditor({ id, annotation, left, save, keep, forget }: AnnotationEditorProps) {
+  const [edits, setEdits] = useState<Edits>(left?.edits ?? NO_EDITS);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(left?.message ?? null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
-  const { id } = annotation;
+  /** The edits the server refused last: only the person sends the same ones again. */
+  const refused = useRef<Edits | null>(left?.edits ?? null);
 
   const bodyCollection = bodyCollectionFor(annotation.body_schema_uri);
-  const dirty = isDirty(annotation, draft.envelope, draft.body);
+  const values = valuesOf(annotation, edits);
+  const dirty = isDirty(annotation, edits);
 
-  // The kept edit is this editor's draft now.
-  useEffect(() => onRestored(id), [onRestored, id]);
+  // The kept edits are in this form now.
+  useEffect(() => forget(id), [forget, id]);
 
   const saveNow = useCallback(async () => {
     setSaving(true);
     try {
-      await save(id, draft);
-      setAnnotation(await annotationsProvider.getOne(id));
+      await save(id, annotation, edits);
+      setEdits((now) => without(now, edits));
       setError(null);
       setSavedAt(Date.now());
     } catch (e) {
+      refused.current = edits;
       setError(messageOf(e));
     } finally {
       setSaving(false);
     }
-  }, [save, id, draft]);
+  }, [save, id, annotation, edits]);
 
   // Auto-save: debounce edits by AUTOSAVE_DELAY_MS, then commit through the
-  // same registry path as the manual Save button.
+  // same registry path as the manual Save button. Not over someone else's
+  // change, and not what was refused already: that takes the Save button.
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || saving || edits === refused.current || isConflict(error)) return;
     const timer = setTimeout(() => void saveNow(), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [dirty, saveNow]);
+  }, [dirty, saving, edits, error, saveNow]);
 
-  // Leaving the annotation takes this editor away: save what is still pending.
-  const pending = useRef<Draft | null>(null);
+  // Leaving the annotation takes this editor away: save what is still pending, or keep it aside
+  // when it needs the person.
+  const leave = useRef<() => void>(() => undefined);
   useEffect(() => {
-    pending.current = dirty ? draft : null;
-  }, [dirty, draft]);
-  useEffect(
-    () => () => {
-      if (pending.current) saveLeft(id, pending.current);
-    },
-    [id, saveLeft],
-  );
+    leave.current = () => {
+      if (!dirty) return;
+      const label = String(values.body.text ?? id);
+      if (error && (edits === refused.current || isConflict(error))) {
+        keep({ id, label, edits, message: error });
+        return;
+      }
+      save(id, annotation, edits).catch((e: unknown) => {
+        const message = messageOf(e);
+        // Deleted meanwhile: there is nothing left to save it on.
+        if (!isGone(message)) keep({ id, label, edits, message });
+      });
+    };
+  });
+  useEffect(() => () => leave.current(), []);
 
   return (
     <>
@@ -284,9 +318,9 @@ function AnnotationEditor({ loaded, left, onRestored, save, saveLeft }: Annotati
         <h3 className="text-xs font-medium uppercase text-muted-foreground">Envelope</h3>
         <SchemaForm
           collection={annotationCollection}
-          values={draft.envelope}
+          values={values.envelope}
           onChange={(field, value) =>
-            setDraft((d) => ({ ...d, envelope: { ...d.envelope, [field]: value } }))
+            setEdits((e) => ({ ...e, envelope: { ...e.envelope, [field]: value } }))
           }
           fields={['tier', 'confidence']}
         />
@@ -302,9 +336,9 @@ function AnnotationEditor({ loaded, left, onRestored, save, saveLeft }: Annotati
         {bodyCollection ? (
           <SchemaForm
             collection={bodyCollection}
-            values={draft.body}
+            values={values.body}
             onChange={(field, value) =>
-              setDraft((d) => ({ ...d, body: { ...d.body, [field]: value } }))
+              setEdits((e) => ({ ...e, body: { ...e.body, [field]: value } }))
             }
           />
         ) : (
@@ -326,7 +360,7 @@ function AnnotationEditor({ loaded, left, onRestored, save, saveLeft }: Annotati
           variant="outline"
           disabled={saving || !dirty}
           onClick={() => {
-            setDraft(draftOf(annotation));
+            setEdits(NO_EDITS);
             setError(null);
           }}
         >
