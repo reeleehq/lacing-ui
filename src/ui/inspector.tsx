@@ -69,8 +69,10 @@ interface UnsavedEdit {
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/** The annotation was changed elsewhere since it was read; saving again would write over that. */
-const isConflict = (message: string | null) => message?.startsWith('412') ?? false;
+const CHANGED = 'changed elsewhere since you began';
+/** The annotation was changed elsewhere; saving again unasked would write over that. */
+const isConflict = (message: string | null) =>
+  message !== null && (message.startsWith('412') || message.endsWith(CHANGED));
 const isGone = (message: string) => message.startsWith('404');
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -116,6 +118,19 @@ function afterSaving(edits: Edits, sent: Edits): Edits {
   return { envelope: rest('envelope'), body: rest('body') };
 }
 
+/** `edits` as changes of the values of `a`: what the person saw when they pressed Save. */
+function changesOf(a: Annotation, edits: Edits): Edits {
+  const stored = storedValues(a);
+  const on = (part: Part) =>
+    Object.fromEntries(
+      Object.entries(edits[part]).map(([name, { value }]) => [
+        name,
+        { value, base: stored[part][name] },
+      ]),
+    );
+  return { envelope: on('envelope'), body: on('body') };
+}
+
 /** Write edits to their annotation, which may no longer be the selected one, and return it as stored. */
 async function persist(id: string, annotation: Annotation, edits: Edits): Promise<Annotation> {
   const patch: Record<string, unknown> = mapEdits(edits.envelope);
@@ -132,7 +147,7 @@ async function persist(id: string, annotation: Annotation, edits: Edits): Promis
   return result.data as Annotation;
 }
 
-type Save = (id: string, annotation: Annotation, edits: Edits) => Promise<void>;
+type Save = (id: string, edits: Edits) => Promise<void>;
 
 export function Inspector() {
   const selection = useUiStore((s) => s.selection);
@@ -146,15 +161,27 @@ export function Inspector() {
   const saves = useRef(new Map<string, { edits: Edits; run: Promise<void> }>());
   const readFor = useRef<string | null>(null);
 
-  const save = useCallback<Save>((id, annotation, edits) => {
+  const save = useCallback<Save>((id, edits) => {
     const before = saves.current.get(id);
     if (before?.edits === edits) return before.run; // being saved already
     const run = (async () => {
-      // An edit typed over an outdated annotation is outdated too; any other failure is not its own.
-      await before?.run.catch((e: unknown) => {
+      let changes = edits;
+      try {
+        await before?.run;
+        // Typed while the one before was being saved: now a change of what that one stored.
+        if (before) changes = afterSaving(edits, before.edits);
+      } catch (e) {
         if (isConflict(messageOf(e))) throw e;
-      });
-      const updated = await persist(id, annotation, edits);
+      }
+      // Compared with what is stored now, not with what the form last read: the ETag, which every
+      // command shares, may be newer than the form.
+      const stored = await annotationsProvider.getOne(id);
+      const { dirty, conflicts } = compare(stored, changes);
+      if (conflicts.length) {
+        useUiStore.getState().bumpData();
+        throw new Error(`${conflicts.join(', ')} ${CHANGED}`);
+      }
+      const updated = dirty ? await persist(id, stored, changes) : stored;
       setLoaded((now) => (now?.id === id ? { id, annotation: updated } : now));
     })().finally(() => {
       if (saves.current.get(id)?.edits === edits) saves.current.delete(id);
@@ -216,7 +243,7 @@ export function Inspector() {
         !shown && 'text-xs text-muted-foreground',
       )}
     >
-      <UnsavedEdits edits={unsaved.filter((u) => u.id !== selectedId)} onDiscard={forget} />
+      <UnsavedEdits edits={unsaved.filter((u) => u.id !== shown?.id)} onDiscard={forget} />
       {shown ? (
         <AnnotationEditor
           key={shown.id}
@@ -297,9 +324,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
   const bodyCollection = bodyCollectionFor(annotation.body_schema_uri);
   const values = valuesOf(annotation, edits);
   const { dirty, conflicts } = compare(annotation, edits);
-  const conflict = conflicts.length
-    ? `${conflicts.join(', ')} changed elsewhere since you began`
-    : null;
+  const conflict = conflicts.length ? `${conflicts.join(', ')} ${CHANGED}` : null;
   /** Why the edits are not saved without the person's Save. */
   const refusedOnce = error !== null && (edits === refused.current || isConflict(error));
   const blocked = dirty && conflict ? conflict : refusedOnce ? error : null;
@@ -308,14 +333,16 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
   useEffect(() => forget(id), [forget, id]);
 
   const saveNow = useCallback(async () => {
+    const changes = changesOf(annotation, edits);
+    setEdits(changes);
     setSaving(true);
     try {
-      await save(id, annotation, edits);
-      setEdits((now) => afterSaving(now, edits));
+      await save(id, changes);
+      setEdits((now) => afterSaving(now, changes));
       setError(null);
       setSavedAt(Date.now());
     } catch (e) {
-      refused.current = edits;
+      refused.current = changes;
       setError(messageOf(e));
     } finally {
       setSaving(false);
@@ -340,10 +367,7 @@ function AnnotationEditor({ id, annotation, left, save, keep, forget }: Annotati
       if (!dirty && !saving) return;
       const label = String(values.body.text ?? id);
       if (blocked && !saving) keep({ id, label, edits, message: blocked });
-      else
-        save(id, annotation, edits).catch((e: unknown) =>
-          keep({ id, label, edits, message: messageOf(e) }),
-        );
+      else save(id, edits).catch((e: unknown) => keep({ id, label, edits, message: messageOf(e) }));
     };
   });
   useEffect(() => () => leave.current(), []);

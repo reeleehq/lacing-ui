@@ -10,6 +10,7 @@ import type { Tier } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
 import { makeHandlers } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
+import { annotationsProvider } from '@/store/factories';
 import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -323,6 +324,21 @@ describe('Inspector: an edit left before it was saved', () => {
     await user.click(inspector.getByRole('button', { name: /^save$/i }));
     await waitFor(async () => expect((await stored(A)).body.text).toBe('alpha!'));
     expect(inspector.queryByText(/changed elsewhere/)).toBeNull();
+  });
+
+  it('is not put over a change that another command read but the form did not', async () => {
+    const { user, select, inspector, fields, stored } = await open();
+    await select(/alpha/);
+    await user.type((await fields(A)).textField, '!');
+    await fetch(`/api/annotations/${A}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'if-match': '*' },
+      body: JSON.stringify({ body: { text: 'theirs' } }),
+    });
+    await annotationsProvider.getOne(A); // the ETag is current, the form is not
+    await select(/beta/);
+    expect(await inspector.findByRole('alert')).toHaveTextContent(/alpha!.*text changed elsewhere/);
+    expect((await stored(A)).body.text).toBe('theirs');
   });
 
   it('typed and taken back is no edit', async () => {
