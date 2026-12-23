@@ -191,11 +191,14 @@ function TimelineBody({ tiers, items, annotationsById, remote, onSaved }: Timeli
       ).then(onSaved);
     },
     onResizeEnd: (event: ResizeEndEvent) => {
-      const span = event.active.data.current.getSpanFromResizeEvent?.(event);
+      const { direction, delta } = event;
+      const data = event.active.data.current;
+      const span = data.getSpanFromResizeEvent?.(event);
       // dnd-timeline starts a resize at any press on an edge, so the threshold is checked here.
-      if (!span || Math.abs(event.delta.x) < DRAG_THRESHOLD_PX) return;
+      if (!span || Math.abs(delta.x) < DRAG_THRESHOLD_PX) return;
+      const deltaMicros = span[direction] - data.span[direction];
       void commitInterval(String(event.active.id), (interval) =>
-        resizeInterval(interval, event.direction, span[event.direction]),
+        resizeInterval(interval, direction, intervalToMicros(interval)[direction] + deltaMicros),
       ).then(onSaved);
     },
   });
@@ -520,9 +523,8 @@ function commitInterval(
       const before = reference.interval;
       const interval = before && change(before);
       if (!interval || interval === before) return null;
-      // The update command acts on the annotation in focus, so moving one puts it in focus.
-      const { selection } = useUiStore.getState();
-      if (selection.kind !== 'annotation' || selection.id !== id)
+      // The update command needs an annotation in focus. One that is stays: an edit may be open on it.
+      if (useUiStore.getState().selection.kind !== 'annotation')
         await registry.execute('lacing.selection.annotation', { id }, { source: 'timeline' });
       const result = await registry.execute(
         'lacing.annotations.update',

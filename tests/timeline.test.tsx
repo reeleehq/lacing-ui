@@ -179,6 +179,22 @@ describe('dragging on the timeline', () => {
     await waitFor(async () => expect(await saved()).toEqual({ start: 72_000, end: 240_000 }));
   });
 
+  it('a resize right after a drag starts from where the drag put it', async () => {
+    const item = await setup(); // 6 s to 7 s
+    await gesture(item, MIDDLE, 106);
+    await gesture(item, RIGHT, 106);
+    await waitFor(async () => expect(await saved()).toEqual({ start: 216_000, end: 312_000 }));
+  });
+
+  it('leaves the focus on the annotation that has it', async () => {
+    const item = await setup();
+    const other = { kind: 'annotation', id: '88888888-8888-4888-8888-888888888888' } as const;
+    useUiStore.getState().setSelection(other);
+    await gesture(item, RIGHT, 106);
+    await waitFor(async () => expect((await saved()).end).toBe(240_000));
+    expect(useUiStore.getState().selection).toEqual(other);
+  });
+
   it('says so when the move is refused', async () => {
     const item = await setup();
     server.use(http.patch('/api/annotations/:id', () => new HttpResponse('no', { status: 500 })));
