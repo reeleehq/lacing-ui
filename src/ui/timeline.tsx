@@ -12,14 +12,21 @@
 import { registry } from '@/commands';
 import type { Tier } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
-import { fromMicros, intervalToMicros } from '@/domain/time';
+import { type TimeInterval, intervalToMicros, moveInterval, resizeInterval } from '@/domain/time';
 import type { RemotePresence } from '@/hooks/useAwareness';
 import { cn } from '@/lib/utils';
 import { useTransportStore } from '@/stores/transport';
 import { type Selection, useUiStore } from '@/stores/ui';
-import type { DragEndEvent } from '@dnd-kit/core';
+import {
+  type DragEndEvent,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  type DragItemData,
   type ItemDefinition,
   type Range,
   type ResizeEndEvent,
@@ -35,6 +42,10 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 const ROW_HEIGHT = 36;
 const SIDEBAR_WIDTH = 140;
 const DEFAULT_RANGE_MICROS: Range = { start: 0, end: 30_000_000 };
+/** Zooming in stops here. */
+const MIN_RANGE_MICROS = 10_000;
+/** A press that moves less than this is a click, not a drag (dnd-kit swallows the click after a drag). */
+const DRAG_THRESHOLD_PX = 4;
 
 interface TimelineProps {
   annotations: Annotation[];
@@ -120,7 +131,11 @@ function TimelineRow({ tier, items, annotationsById, order }: TimelineRowProps) 
   return (
     // biome-ignore lint/a11y/useFocusableInteractive: rows aren't focused; cells are.
     // biome-ignore lint/a11y/useSemanticElements: ARIA grid row.
-    <div role="row" style={rowWrapperStyle} className="border-b last:border-b-0">
+    <div
+      role="row"
+      style={{ ...rowWrapperStyle, display: 'flex', height: ROW_HEIGHT }}
+      className="border-b last:border-b-0"
+    >
       <div
         style={rowSidebarStyle}
         className="flex items-center px-2 text-xs font-medium bg-card border-r"
@@ -148,21 +163,25 @@ interface TimelineBodyProps {
 }
 
 function TimelineBody({ tiers, items, annotationsById, remote }: TimelineBodyProps) {
-  // Drag/resize commits dispatch through the registry. dnd-timeline gives us
-  // the new span via getSpanFromDragEvent / getSpanFromResizeEvent, but the
-  // simpler shape — pull span off the active item — is fine for Phase 3.6.
+  // Drag/resize commits dispatch through the registry. The item's data holds the span it was
+  // drawn with (`span`) and, beside it, the helpers that read the new one off the event.
   useTimelineMonitor({
     onDragEnd: (event: DragEndEvent) => {
-      const id = String(event.active.id);
-      const span = (event.active.data.current as { span?: Range } | undefined)?.span;
-      if (!span) return;
-      void dispatchUpdate(id, span, annotationsById);
+      const data = event.active.data.current as DragItemData | undefined;
+      const span = data?.getSpanFromDragEvent?.(event);
+      // Only sideways counts: the row an item is dropped on does not change its tier.
+      if (!data || !span || event.delta.x === 0) return;
+      const deltaMicros = span.start - data.span.start;
+      void commitInterval(annotationsById.get(String(event.active.id)), (interval) =>
+        moveInterval(interval, deltaMicros),
+      );
     },
     onResizeEnd: (event: ResizeEndEvent) => {
-      const id = String(event.active.id);
-      const span = (event.active.data.current as { span?: Range } | undefined)?.span;
-      if (!span) return;
-      void dispatchUpdate(id, span, annotationsById);
+      const span = event.active.data.current.getSpanFromResizeEvent?.(event);
+      if (!span || event.delta.x === 0) return;
+      void commitInterval(annotationsById.get(String(event.active.id)), (interval) =>
+        resizeInterval(interval, event.direction, span[event.direction]),
+      );
     },
   });
 
@@ -171,7 +190,16 @@ function TimelineBody({ tiers, items, annotationsById, remote }: TimelineBodyPro
   // directly (the virtualizer adds a measurement round-trip that isn't worth
   // it for a few rows, and it's brittle in test environments where
   // clientHeight is unreliable).
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // dnd-timeline measures this element: without it, it lays items out at width zero.
+  const { setTimelineRef } = useTimelineContext();
+  const setGridRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      scrollRef.current = element;
+      setTimelineRef(element);
+    },
+    [setTimelineRef],
+  );
   const grouped = useMemo(() => groupItemsToRows(items), [items]);
   // Time order across tiers (then tier order): what a Shift-click range runs over.
   const order = useMemo(() => {
@@ -213,7 +241,7 @@ function TimelineBody({ tiers, items, annotationsById, remote }: TimelineBodyPro
 
   return (
     <div
-      ref={scrollRef}
+      ref={setGridRef}
       // biome-ignore lint/a11y/useSemanticElements: ARIA grid container.
       role="grid"
       aria-label="Annotation timeline"
@@ -221,7 +249,7 @@ function TimelineBody({ tiers, items, annotationsById, remote }: TimelineBodyPro
       // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-nav target.
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="overflow-auto focus:outline-none focus:ring-2 focus:ring-ring rounded-b-lg relative"
+      className="overflow-x-hidden overflow-y-auto focus:outline-none focus:ring-2 focus:ring-ring rounded-b-lg relative"
       style={{ maxHeight: 360 }}
     >
       <RemoteCursors remote={remote} />
@@ -273,8 +301,15 @@ const VIRTUALIZE_THRESHOLD = 30;
 export function Timeline({ annotations, tiers, className, remote = [] }: TimelineProps) {
   const [range, setRange] = useState<Range>(DEFAULT_RANGE_MICROS);
   const onRangeChanged = useCallback((updater: (prev: Range) => Range) => {
-    setRange(updater);
+    setRange((prev) => {
+      const next = updater(prev);
+      return next.end - next.start < MIN_RANGE_MICROS ? prev : next;
+    });
   }, []);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: DRAG_THRESHOLD_PX } }),
+    useSensor(KeyboardSensor),
+  );
 
   const annotationsById = useMemo(() => {
     const m = new Map<string, Annotation>();
@@ -308,6 +343,7 @@ export function Timeline({ annotations, tiers, className, remote = [] }: Timelin
         <PlayheadIndicator />
       </div>
       <TimelineContext
+        sensors={sensors}
         range={range}
         onRangeChanged={onRangeChanged}
         sidebarWidth={SIDEBAR_WIDTH}
@@ -346,7 +382,7 @@ interface RemoteCursorsProps {
  * disabled so cursors never block clicks on annotations underneath.
  */
 function RemoteCursors({ remote }: RemoteCursorsProps) {
-  const { valueToPixels, sidebarWidth } = useTimelineContext();
+  const { valueToPixels, sidebarWidth, range } = useTimelineContext();
   const cursors = remote.filter((r) => r.playhead !== null);
   if (cursors.length === 0) return null;
   return (
@@ -356,7 +392,7 @@ function RemoteCursors({ remote }: RemoteCursorsProps) {
       data-testid="remote-cursors"
     >
       {cursors.map((r) => {
-        const x = sidebarWidth + valueToPixels(r.playhead as number);
+        const x = sidebarWidth + valueToPixels((r.playhead as number) - range.start);
         return (
           <div
             key={r.clientId}
@@ -442,25 +478,23 @@ function computeNeighbor(
   return null;
 }
 
-async function dispatchUpdate(
-  id: string,
-  newSpan: Range,
-  annotationsById: Map<string, Annotation>,
-) {
-  const ann = annotationsById.get(id);
-  if (!ann) return;
-  const interval = ann.reference.interval;
-  if (!interval) return;
-  // Reuse the rate from the existing interval so we don't introduce drift.
-  const rate = interval.start.r;
-  const newInterval = {
-    start: fromMicros(Math.max(0, Math.round(newSpan.start)), rate),
-    end: fromMicros(Math.max(Math.round(newSpan.start) + 1, Math.round(newSpan.end)), rate),
-  };
-  const newReference = { ...ann.reference, interval: newInterval };
-  await registry.execute(
+/** Save an annotation's interval as `change` makes it; one that comes back unchanged writes nothing. */
+async function commitInterval(
+  ann: Annotation | undefined,
+  change: (interval: TimeInterval) => TimeInterval,
+): Promise<void> {
+  const before = ann?.reference.interval;
+  if (!ann || !before) return;
+  const interval = change(before);
+  if (interval === before) return;
+  // The update command acts on the annotation in focus, so moving one puts it in focus.
+  const { selection } = useUiStore.getState();
+  if (selection.kind !== 'annotation' || selection.id !== ann.id)
+    await registry.execute('lacing.selection.annotation', { id: ann.id }, { source: 'timeline' });
+  const result = await registry.execute(
     'lacing.annotations.update',
-    { id, patch: { reference: newReference } },
+    { id: ann.id, patch: { reference: { ...ann.reference, interval } } },
     { source: 'timeline' },
   );
+  if (result.success) useUiStore.getState().bumpData();
 }

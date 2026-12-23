@@ -12,9 +12,9 @@ import { server } from '@/mocks/server';
 import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
 import { Timeline } from '@/ui/timeline';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 beforeAll(() => {
   registerAllCommands();
@@ -96,6 +96,73 @@ describe('Timeline', () => {
         id: a.id,
       }),
     );
+  });
+});
+
+// --- drag and resize ------------------------------------------------------
+
+// jsdom measures nothing, so the item gets a made-up box (left 500, 200 wide). The grid is 1200 wide
+// (tests/setup.ts) less the 140 sidebar and shows 30 s, so 106 pixels are 3 s.
+// The real gestures run in a browser in e2e/timeline-drag.e2e.ts.
+describe('dragging on the timeline', () => {
+  const ID = '77777777-7777-4777-8777-777777777777';
+  const rect = { left: 500, right: 700, top: 10, bottom: 40, width: 200, height: 30, x: 500, y: 10 };
+
+  async function setup(startMicros = 6_000_000) {
+    const a = ann(ID, 'words', startMicros, startMicros + 1_000_000, 'drag-me');
+    server.use(...makeHandlers({ annotations: [a], tiers: [tier('words')] }));
+    render(<Timeline annotations={[a]} tiers={[tier('words')]} />);
+    const item = document.querySelector<HTMLElement>(`[data-annotation-id="${ID}"]`);
+    if (!item) throw new Error('the item is not drawn');
+    vi.spyOn(item, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+    await waitFor(() => expect(Number.parseFloat(item.style.width)).toBeGreaterThan(0));
+    return item;
+  }
+
+  async function gesture(item: HTMLElement, fromX: number, dx: number) {
+    const at = (clientX: number) => ({ clientX, clientY: 20, isPrimary: true, button: 0, pointerId: 1 });
+    fireEvent.pointerDown(item, at(fromX));
+    // Two moves: the first only starts the drag, the second is measured from there.
+    for (const x of [fromX + dx / 2, fromX + dx]) {
+      await act(async () => {
+        fireEvent.pointerMove(document, at(x));
+        await new Promise((done) => setTimeout(done, 20));
+      });
+    }
+    await act(async () => {
+      fireEvent.pointerUp(document, at(fromX + dx));
+    });
+  }
+
+  const saved = async () => {
+    const items = (await (await fetch('/api/annotations')).json()) as Annotation[];
+    const interval = items.find((x) => x.id === ID)?.reference.interval;
+    return { start: interval?.start.v, end: interval?.end.v };
+  };
+
+  it('saves the span an edge was dragged to, not the one it was drawn with', async () => {
+    const item = await setup();
+    await gesture(item, 700, 106); // the right edge
+    await waitFor(async () => expect(await saved()).toEqual({ start: 144_000, end: 240_000 }));
+    // Nothing was selected: the resized annotation is now in focus.
+    expect(useUiStore.getState().selection).toEqual({ kind: 'annotation', id: ID });
+  });
+
+  it('saves the span an item was dropped at, with its length kept', async () => {
+    const item = await setup();
+    await gesture(item, 600, 106); // the middle
+    await waitFor(async () => expect((await saved()).start).not.toBe(144_000));
+    const { start = 0, end = 0 } = await saved();
+    expect(end - start).toBe(24_000);
+  });
+
+  it('writes nothing for a press that does not move', async () => {
+    const item = await setup();
+    const before = useUiStore.getState().dataVersion;
+    await gesture(item, 700, 0);
+    await gesture(item, 600, 0);
+    expect(await saved()).toEqual({ start: 144_000, end: 168_000 });
+    expect(useUiStore.getState().dataVersion).toBe(before);
   });
 });
 

@@ -50,3 +50,38 @@ export function fromMicros(micros: number, rate = 24000): RationalTime {
 export function intervalToMicros(i: TimeInterval): { start: number; end: number } {
   return { start: toMicros(i.start), end: toMicros(i.end) };
 }
+
+const microsToTicks = (micros: number, rate: number) => Math.round((micros * rate) / 1_000_000);
+
+/**
+ * The interval moved by `deltaMicros`, stopping at zero. Works in the interval's own ticks, so its
+ * length does not change; a move of less than half a tick returns the interval itself.
+ */
+export function moveInterval(i: TimeInterval, deltaMicros: number): TimeInterval {
+  const ticks = Math.max(microsToTicks(deltaMicros, i.start.r), -i.start.v);
+  if (ticks === 0) return i;
+  // The edges may count at different rates: the same shift, in the end's ticks.
+  const endTicks = Math.round((ticks * i.end.r) / i.start.r);
+  return {
+    start: { ...i.start, v: i.start.v + ticks },
+    end: { ...i.end, v: i.end.v + endTicks },
+  };
+}
+
+/**
+ * The interval with one edge put at `micros` and the other left exactly as it was. An edge dragged
+ * past the other stops one tick short of it; an edge that does not move returns the interval itself.
+ */
+export function resizeInterval(
+  i: TimeInterval,
+  edge: 'start' | 'end',
+  micros: number,
+): TimeInterval {
+  const { start, end } = i;
+  const wanted = microsToTicks(micros, i[edge].r);
+  const v =
+    edge === 'start'
+      ? Math.min(Math.max(0, wanted), Math.ceil((end.v * start.r) / end.r) - 1)
+      : Math.max(wanted, Math.floor((start.v * end.r) / start.r) + 1);
+  return v === i[edge].v ? i : { ...i, [edge]: { ...i[edge], v } };
+}
