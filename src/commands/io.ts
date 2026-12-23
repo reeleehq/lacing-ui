@@ -6,6 +6,7 @@
 
 import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
+import { WRITES } from './registry';
 
 const adapterFormat = z.enum([
   'annot',
@@ -26,6 +27,7 @@ export const importFromFormatCmd = defineCommand({
   id: 'lacing.io.import',
   label: 'Import file',
   category: 'I/O',
+  tags: [WRITES],
   description: 'Upload an annotation file via the lacing /import?format=… endpoint.',
   schema: z.object({
     format: adapterFormat,

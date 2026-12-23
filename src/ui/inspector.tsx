@@ -136,8 +136,13 @@ async function persist(id: string, annotation: Annotation, edits: Edits): Promis
   const patch: Record<string, unknown> = mapEdits(edits.envelope);
   if (Object.keys(edits.body).length) patch.body = valuesOf(annotation, edits).body;
   // The update command needs an annotation in focus; an edit left for a tier or for nothing has none.
-  if (!registry.isAvailable('lacing.annotations.update'))
-    return annotationsProvider.update(id, patch as Partial<Annotation>);
+  if (!registry.isAvailable('lacing.annotations.update')) {
+    try {
+      return await annotationsProvider.update(id, patch as Partial<Annotation>);
+    } finally {
+      useUiStore.getState().bumpData();
+    }
+  }
   const result = await registry.execute(
     'lacing.annotations.update',
     { id, patch },
@@ -185,8 +190,6 @@ export function Inspector() {
       setLoaded((now) => (now?.id === id ? { id, annotation: updated } : now));
     })().finally(() => {
       if (saves.current.get(id)?.edits === edits) saves.current.delete(id);
-      // Saved, or outdated: either way what is shown must be read again.
-      useUiStore.getState().bumpData();
     });
     saves.current.set(id, { edits, run });
     return run;
