@@ -12,9 +12,10 @@ import { server } from '@/mocks/server';
 import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
 import { Timeline } from '@/ui/timeline';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 beforeAll(() => {
   registerAllCommands();
@@ -96,6 +97,130 @@ describe('Timeline', () => {
         id: a.id,
       }),
     );
+  });
+});
+
+// --- drag and resize ------------------------------------------------------
+
+// jsdom measures nothing, so the item gets a made-up box (200 wide, from where it is drawn). The grid is 1200 wide
+// (tests/setup.ts) less the 140 sidebar and shows 30 s, so 106 pixels are 3 s.
+// The real gestures run in a browser in e2e/timeline-drag.e2e.ts.
+describe('dragging on the timeline', () => {
+  const ID = '77777777-7777-4777-8777-777777777777';
+  const LEFT = 352; // where 6 s is drawn: 140 + 212
+  const MIDDLE = 452;
+  const RIGHT = 552;
+  const rect = {
+    left: LEFT,
+    right: RIGHT,
+    x: LEFT,
+    width: 200,
+    top: 10,
+    bottom: 40,
+    y: 10,
+    height: 30,
+  };
+
+  async function setup(startMicros = 6_000_000) {
+    const a = ann(ID, 'words', startMicros, startMicros + 1_000_000, 'drag-me');
+    server.use(...makeHandlers({ annotations: [a], tiers: [tier('words')] }));
+    render(<Timeline annotations={[a]} tiers={[tier('words')]} />);
+    const item = document.querySelector<HTMLElement>(`[data-annotation-id="${ID}"]`);
+    if (!item) throw new Error('the item is not drawn');
+    vi.spyOn(item, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+    await waitFor(() => expect(Number.parseFloat(item.style.width)).toBeGreaterThan(0));
+    return item;
+  }
+
+  async function gesture(item: HTMLElement, fromX: number, dx: number) {
+    // jsdom has no PointerEvent, and testing-library's stand-in drops the coordinates.
+    const pointer = (type: string, clientX: number) =>
+      Object.assign(
+        new MouseEvent(type, { clientX, clientY: 20, button: 0, bubbles: true, cancelable: true }),
+        { isPrimary: true, pointerId: 1 },
+      );
+    fireEvent(item, pointer('pointerdown', fromX));
+    // Two moves: the first only starts the drag, the second is measured from there.
+    for (const x of [fromX + dx / 2, fromX + dx]) {
+      await act(async () => {
+        fireEvent(document, pointer('pointermove', x));
+        await new Promise((done) => setTimeout(done, 20));
+      });
+    }
+    await act(async () => {
+      fireEvent(document, pointer('pointerup', fromX + dx));
+    });
+  }
+
+  const saved = async () => {
+    const items = (await (await fetch('/api/annotations')).json()) as Annotation[];
+    const interval = items.find((x) => x.id === ID)?.reference.interval;
+    return { start: interval?.start.v, end: interval?.end.v };
+  };
+
+  it('saves the span an edge was dragged to, not the one it was drawn with', async () => {
+    const item = await setup();
+    await gesture(item, RIGHT, 106); // the right edge
+    await waitFor(async () => expect(await saved()).toEqual({ start: 144_000, end: 240_000 }));
+    // Nothing was selected: the resized annotation is now in focus.
+    expect(useUiStore.getState().selection).toEqual({ kind: 'annotation', id: ID });
+  });
+
+  it('saves the span an item was dropped at, with its length kept', async () => {
+    const item = await setup();
+    await gesture(item, MIDDLE, 106); // the middle
+    await waitFor(async () => expect(await saved()).toEqual({ start: 216_000, end: 240_000 }));
+  });
+
+  it('two resizes in a row both hold, though the list was not read again between them', async () => {
+    const item = await setup();
+    await gesture(item, RIGHT, 106);
+    await gesture(item, LEFT, -106);
+    await waitFor(async () => expect(await saved()).toEqual({ start: 72_000, end: 240_000 }));
+  });
+
+  it('a resize right after a drag starts from where the drag put it', async () => {
+    const item = await setup(); // 6 s to 7 s
+    await gesture(item, MIDDLE, 106);
+    await gesture(item, RIGHT, 106);
+    await waitFor(async () => expect(await saved()).toEqual({ start: 216_000, end: 312_000 }));
+  });
+
+  it('leaves Space to play/pause: Enter picks an item up', async () => {
+    const item = await setup();
+    item.focus();
+    expect(fireEvent.keyDown(item, { key: ' ', code: 'Space' })).toBe(true);
+    expect(fireEvent.keyDown(item, { key: 'Enter', code: 'Enter' })).toBe(false);
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 20));
+      fireEvent.keyDown(item, { key: 'Escape', code: 'Escape' });
+    });
+  });
+
+  it('leaves the focus on the annotation that has it', async () => {
+    const item = await setup();
+    const other = { kind: 'annotation', id: '88888888-8888-4888-8888-888888888888' } as const;
+    useUiStore.getState().setSelection(other);
+    await gesture(item, RIGHT, 106);
+    await waitFor(async () => expect((await saved()).end).toBe(240_000));
+    expect(useUiStore.getState().selection).toEqual(other);
+  });
+
+  it('says so when the move is refused', async () => {
+    const item = await setup();
+    server.use(http.patch('/api/annotations/:id', () => new HttpResponse('no', { status: 500 })));
+    await gesture(item, RIGHT, 106);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/not moved.*500/i);
+  });
+
+  it('writes nothing for a press that does not move', async () => {
+    const item = await setup();
+    const before = useUiStore.getState().dataVersion;
+    await gesture(item, RIGHT, 0);
+    await gesture(item, RIGHT, 2); // a click that shakes
+    await gesture(item, MIDDLE, 0);
+    expect(await saved()).toEqual({ start: 144_000, end: 168_000 });
+    expect(useUiStore.getState().dataVersion).toBe(before);
   });
 });
 

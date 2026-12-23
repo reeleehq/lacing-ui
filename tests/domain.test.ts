@@ -1,6 +1,6 @@
 import { annotationCollection, tierCollection } from '@/domain/collections';
 import { annotationSchema, mediaRefSchema, provenanceSchema } from '@/domain/envelope';
-import { fromMicros, intervalToMicros, toMicros } from '@/domain/time';
+import { fromMicros, intervalToMicros, moveInterval, resizeInterval, toMicros } from '@/domain/time';
 import { wordV1Schema } from '@/types/generated';
 import { describe, expect, it } from 'vitest';
 
@@ -14,6 +14,48 @@ describe('time wire conversions', () => {
   it('projects an interval to micro bounds', () => {
     const interval = { start: { v: 0, r: 24000 }, end: { v: 12000, r: 24000 } };
     expect(intervalToMicros(interval)).toEqual({ start: 0, end: 500_000 });
+  });
+});
+
+describe('moving and resizing an interval', () => {
+  const at = (start: number, end: number, r = 24000, endRate = r) => ({
+    start: { v: start, r },
+    end: { v: end, r: endRate },
+  });
+
+  it('moves both edges by the same ticks, at a rate microseconds do not divide into', () => {
+    expect(moveInterval(at(1, 8), 1_000_000)).toEqual(at(24001, 24008));
+    expect(moveInterval(at(24001, 24008), -500_000)).toEqual(at(12001, 12008));
+  });
+
+  it('stops at zero with the length kept', () => {
+    expect(moveInterval(at(100, 300), -9_000_000)).toEqual(at(0, 200));
+  });
+
+  it('keeps each edge at its own rate', () => {
+    expect(moveInterval(at(1000, 48000, 1000, 24000), 1_000_000)).toEqual(
+      at(2000, 72000, 1000, 24000),
+    );
+  });
+
+  it('puts one edge and leaves the other exactly as it was', () => {
+    expect(resizeInterval(at(1, 24000), 'end', 2_000_000)).toEqual(at(1, 48000));
+    expect(resizeInterval(at(24000, 48001), 'start', 500_000)).toEqual(at(12000, 48001));
+    expect(resizeInterval(at(24000, 48000), 'start', -5)).toEqual(at(0, 48000));
+  });
+
+  it('never empties or turns round the interval', () => {
+    expect(resizeInterval(at(100, 300), 'end', 0)).toEqual(at(100, 101));
+    expect(resizeInterval(at(100, 300), 'start', 9_000_000)).toEqual(at(299, 300));
+    expect(resizeInterval(at(1000, 48000, 1000, 24000), 'end', 0)).toEqual(
+      at(1000, 24001, 1000, 24000),
+    );
+  });
+
+  it('returns the interval itself when nothing moved', () => {
+    const i = at(24000, 48000);
+    expect(moveInterval(i, 10)).toBe(i);
+    expect(resizeInterval(i, 'end', 2_000_000)).toBe(i);
   });
 });
 
