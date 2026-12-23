@@ -55,7 +55,8 @@ const microsToTicks = (micros: number, rate: number) => Math.round((micros * rat
 
 /**
  * The interval moved by `deltaMicros`, stopping at zero. Works in the interval's own ticks, so its
- * length does not change; a move of less than half a tick returns the interval itself.
+ * length does not change (to the nearest tick of the end, when the edges count at different rates);
+ * a move of less than half a tick returns the interval itself.
  */
 export function moveInterval(i: TimeInterval, deltaMicros: number): TimeInterval {
   const ticks = Math.max(microsToTicks(deltaMicros, i.start.r), -i.start.v);

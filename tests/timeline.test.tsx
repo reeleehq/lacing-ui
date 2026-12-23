@@ -14,6 +14,7 @@ import { useUiStore } from '@/stores/ui';
 import { Timeline } from '@/ui/timeline';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 beforeAll(() => {
@@ -106,7 +107,16 @@ describe('Timeline', () => {
 // The real gestures run in a browser in e2e/timeline-drag.e2e.ts.
 describe('dragging on the timeline', () => {
   const ID = '77777777-7777-4777-8777-777777777777';
-  const rect = { left: 500, right: 700, top: 10, bottom: 40, width: 200, height: 30, x: 500, y: 10 };
+  const rect = {
+    left: 500,
+    right: 700,
+    top: 10,
+    bottom: 40,
+    width: 200,
+    height: 30,
+    x: 500,
+    y: 10,
+  };
 
   async function setup(startMicros = 6_000_000) {
     const a = ann(ID, 'words', startMicros, startMicros + 1_000_000, 'drag-me');
@@ -156,15 +166,34 @@ describe('dragging on the timeline', () => {
   it('saves the span an item was dropped at, with its length kept', async () => {
     const item = await setup();
     await gesture(item, 600, 106); // the middle
-    await waitFor(async () => expect((await saved()).start).not.toBe(144_000));
+    // 3 s from the first move, where the drag starts, or from the press: a drag of 53 to 106 pixels.
+    await waitFor(async () =>
+      expect((await saved()).start).toBeGreaterThanOrEqual(144_000 + 36_000),
+    );
     const { start = 0, end = 0 } = await saved();
+    expect(start).toBeLessThanOrEqual(144_000 + 72_000);
     expect(end - start).toBe(24_000);
+  });
+
+  it('two resizes in a row both hold, though the list was not read again between them', async () => {
+    const item = await setup();
+    await gesture(item, 700, 106);
+    await gesture(item, 500, -106);
+    await waitFor(async () => expect(await saved()).toEqual({ start: 72_000, end: 240_000 }));
+  });
+
+  it('says so when the move is refused', async () => {
+    const item = await setup();
+    server.use(http.patch('/api/annotations/:id', () => new HttpResponse('no', { status: 500 })));
+    await gesture(item, 700, 106);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/not moved.*500/i);
   });
 
   it('writes nothing for a press that does not move', async () => {
     const item = await setup();
     const before = useUiStore.getState().dataVersion;
     await gesture(item, 700, 0);
+    await gesture(item, 700, 2); // a click that shakes
     await gesture(item, 600, 0);
     expect(await saved()).toEqual({ start: 144_000, end: 168_000 });
     expect(useUiStore.getState().dataVersion).toBe(before);
