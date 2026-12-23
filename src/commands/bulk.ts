@@ -100,7 +100,7 @@ export const undoLastCmd = defineCommand({
   label: 'Undo last edit',
   category: 'History',
   description:
-    'Take back the latest delete or bulk edit still open, even after its Undo toast has gone.',
+    'Take back the latest delete, bulk edit, split or acceptance still open, even after its Undo toast has gone.',
   execute: async () => {
     const what = await undoLast();
     return what

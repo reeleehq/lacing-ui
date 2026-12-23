@@ -1,13 +1,14 @@
 // NLE timeline edit commands: blade (split at playhead), lift (delete keep gap),
 // ripple (delete and close gap on the same tier).
 //
-// These mutate annotations through the existing annotationsProvider. Lift and
-// ripple offer one Undo (src/lib/undo.ts): the deleted annotation is re-created
-// with its id, and a ripple's shifted siblings get their intervals back.
+// These mutate annotations through the existing annotationsProvider, and each offers
+// one Undo (src/lib/undo.ts): a blade's right half goes and its left one gets its interval
+// back; a deleted annotation is re-created with its id, and a ripple's shifted siblings
+// get their intervals back.
 
 import type { Annotation } from '@/domain/envelope';
 import { fromMicros, intervalToMicros } from '@/domain/time';
-import { recreate, restoreFields, undoable } from '@/lib/undo';
+import { recreate, removeMade, restoreFields, undoable } from '@/lib/undo';
 import { annotationsProvider } from '@/store/factories';
 import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
@@ -65,18 +66,33 @@ export const bladeCmd = defineCommand({
     if (playhead <= start || playhead >= end) {
       return { success: false, message: 'playhead is outside the annotation' };
     }
-    // Left: shrink to [start, playhead).
-    const leftRef = withInterval(ann, start, playhead);
-    await annotationsProvider.update(id, { reference: leftRef });
-    // Right: new annotation [playhead, end).
-    const rightRef = withInterval(ann, playhead, end);
     const right = {
       ...ann,
       id: crypto.randomUUID(),
-      reference: rightRef,
+      reference: withInterval(ann, playhead, end),
     };
-    const created = await annotationsProvider.create(right);
-    return { success: true, message: `Split into ${id} + ${created.id}`, data: created };
+    let created: Annotation = right;
+    const out = await undoable<{ isShrunk: boolean }>({
+      context: { reversal: 'compensating', cost: 'low' },
+      start: () => ({ isShrunk: false }),
+      run: async (done) => {
+        // Left: shrink to [start, playhead). Right: new annotation [playhead, end).
+        await annotationsProvider.update(id, { reference: withInterval(ann, start, playhead) });
+        done.isShrunk = true;
+        created = await annotationsProvider.create(right);
+      },
+      isEmpty: (done) => !done.isShrunk,
+      // The right half first: a failure here leaves two halves, not one lying over the other. It is
+      // looked for even when its create failed, since the server may have stored it all the same.
+      undo: async () => {
+        await removeMade(right.id);
+        await restoreFields([{ id, patch: { reference: ann.reference } }]);
+      },
+      message: () => 'Annotation split',
+    });
+    return out.ok
+      ? { success: true, message: `Split into ${id} + ${created.id}`, data: created }
+      : { success: false, message: out.error };
   },
 });
 

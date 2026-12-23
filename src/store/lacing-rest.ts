@@ -16,6 +16,10 @@ import type {
   ProviderCapabilities,
 } from '@zodal/store';
 
+/** Whether a provider's error says there is no such record. */
+export const isGone = (error: unknown): boolean =>
+  (error instanceof Error ? error.message : String(error)).startsWith('404');
+
 export interface RestProviderOptions {
   /** Endpoint root, e.g., "/api/annotations". Required. */
   resource: string;

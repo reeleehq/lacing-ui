@@ -2,11 +2,19 @@
 //
 // Every mutation goes through the active DataProvider; the result drives the
 // list refresh. A delete acts at once and offers one Undo that re-creates the
-// annotation exactly (src/lib/undo.ts), so it needs no confirmation.
+// annotation exactly (src/lib/undo.ts), so it needs no confirmation; accepting an
+// AI suggestion offers one that gives it the confidence it had.
 
 import type { Annotation } from '@/domain/envelope';
 import { annotationSchema } from '@/domain/envelope';
-import { deleteAnnotations } from '@/lib/undo';
+import {
+  deleteAnnotations,
+  readIfThere,
+  recreate,
+  removeMade,
+  restoreFields,
+  undoable,
+} from '@/lib/undo';
 import { annotationsProvider } from '@/store/factories';
 import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
@@ -67,6 +75,9 @@ export const deleteAnnotationCmd = defineCommand({
   },
 });
 
+/** The confidence of a suggestion a person accepted. */
+const ACCEPTED = 1;
+
 export const acceptAiSuggestionCmd = defineCommand({
   id: 'lacing.annotations.acceptAi',
   label: 'Accept AI suggestion',
@@ -77,8 +88,35 @@ export const acceptAiSuggestionCmd = defineCommand({
   keybinding: { key: 'A', meta: true, shift: true },
   when: 'selection.kind === "annotation"',
   execute: async ({ id }) => {
-    const updated = await annotationsProvider.update(id, { confidence: 1 });
-    return { success: true, data: updated };
+    const before = await annotationsProvider.getOne(id);
+    if (before.confidence === ACCEPTED)
+      return { success: true, message: 'Accepted already', data: before };
+    let updated = before;
+    const out = await undoable<{ isAccepted: boolean; current?: Annotation }>({
+      context: { reversal: 'compensating', cost: 'low' },
+      start: () => ({ isAccepted: false }),
+      run: async (done) => {
+        updated = await annotationsProvider.update(id, { confidence: ACCEPTED });
+        done.isAccepted = true;
+      },
+      isEmpty: (done) => !done.isAccepted,
+      undo: async (done) => {
+        const { confidence } = before;
+        // As it is now, not as it was: other fields may have been edited since.
+        const now = await readIfThere(id);
+        if (now && now.confidence !== ACCEPTED) return; // no longer accepted: nothing to take back
+        if (confidence != null) return restoreFields([{ id, patch: { confidence } }]);
+        // The server reads a null in a patch as "leave it": only a new record has no confidence.
+        // Kept for Try again, for when the record is deleted and cannot be made again. (Deleted by someone else
+        // after an Undo that failed before it got that far, it comes back too: the two cannot be told apart.)
+        done.current = now ?? done.current;
+        if (!done.current) return; // deleted elsewhere
+        await removeMade(id);
+        await recreate([{ ...done.current, confidence: null }]);
+      },
+      message: () => 'AI suggestion accepted',
+    });
+    return out.ok ? { success: true, data: updated } : { success: false, message: out.error };
   },
 });
 

@@ -15,6 +15,7 @@
 
 import type { Annotation } from '@/domain/envelope';
 import { annotationsProvider } from '@/store/factories';
+import { isGone } from '@/store/lacing-rest';
 import { useUiStore } from '@/stores/ui';
 import { type ActionContext, type PresetName, advise, offerUndo } from 'undo-toast';
 
@@ -76,19 +77,27 @@ export async function undoable<D>({
     error = e instanceof Error ? e.message : String(e);
   }
   if (isEmpty(done)) return { ok: false, error: error ?? 'Nothing to do.' };
+  /** The Undo that runs or was done: asked for again (the toast's after the palette's), it is the same one, so what was edited since stays. */
+  let undoing: Promise<boolean> | undefined;
   const entry: HistoryEntry = {
     message: `${message(done)}${error ? ` (stopped part-way: ${error})` : ''}`,
-    undo: async () => {
-      try {
-        await undo(done);
-        history.splice(history.indexOf(entry), 1);
-        return true;
-      } catch {
-        return false; // shown as a failed undo, with Try again
-      } finally {
-        useUiStore.getState().bumpData();
-      }
+    undo: () => {
+      undoing ??= takeBack();
+      return undoing;
     },
+  };
+  const takeBack = async () => {
+    try {
+      await undo(done);
+      const at = history.indexOf(entry); // none when newer ones pushed it out
+      if (at >= 0) history.splice(at, 1);
+      return true;
+    } catch {
+      undoing = undefined;
+      return false; // shown as a failed undo, with Try again
+    } finally {
+      useUiStore.getState().bumpData();
+    }
   };
   history.push(entry);
   if (history.length > HISTORY_MAX) history.shift();
@@ -116,11 +125,36 @@ export async function recreate(records: readonly Annotation[]): Promise<void> {
   }
 }
 
-/** Write fields back as they were, per annotation. */
+/** Delete an annotation an action made; one that is gone already is skipped. */
+export async function removeMade(id: string): Promise<void> {
+  try {
+    await annotationsProvider.delete(id);
+  } catch (error) {
+    if (!isGone(error)) throw error;
+  }
+}
+
+/** The annotation as it is now, or undefined when there is none. */
+export async function readIfThere(id: string): Promise<Annotation | undefined> {
+  try {
+    return await annotationsProvider.getOne(id);
+  } catch (error) {
+    if (isGone(error)) return undefined;
+    throw error;
+  }
+}
+
+/** Write fields back as they were, per annotation; one that is gone (deleted elsewhere) has none to write back. */
 export async function restoreFields(
   before: readonly { id: string; patch: Partial<Annotation> }[],
 ): Promise<void> {
-  for (const { id, patch } of before) await annotationsProvider.update(id, patch);
+  for (const { id, patch } of before) {
+    try {
+      await annotationsProvider.update(id, patch);
+    } catch (error) {
+      if (!isGone(error)) throw error;
+    }
+  }
 }
 
 /** Delete annotations with one Undo that re-creates them: the one delete-and-inverse pair (a soft delete replaces it here). */

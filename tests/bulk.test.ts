@@ -1,12 +1,14 @@
 // Multi-selection and selection actions: one step and one Undo for the whole selection, and
-// the single deletes (lift, ripple, tier) taken back exactly.
+// the single edits (lift, ripple, tier, blade, accept) taken back exactly.
 
 import { registerAllCommands, registry } from '@/commands';
 import type { Tier } from '@/domain/collections';
 import type { Annotation } from '@/domain/envelope';
 import { makeHandlers } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
+import { useTransportStore } from '@/stores/transport';
 import { useUiStore } from '@/stores/ui';
+import { http, HttpResponse } from 'msw';
 import { getUndoOffers } from 'undo-toast';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -57,6 +59,17 @@ afterEach(() => {
 });
 
 const list = async () => (await (await fetch('/api/annotations')).json()) as Annotation[];
+/** Every field that is not empty: a patch also has the server write out the empty ones of a provenance. */
+const contents = async () =>
+  JSON.parse(JSON.stringify(await list(), (_, value) => value ?? undefined)) as Annotation[];
+/** The list as a server gives it that has more records than it answers with at once. */
+const cutList = () => {
+  let isCut = true;
+  server.use(http.get('/api/annotations', () => (isCut ? HttpResponse.json([]) : undefined)));
+  return () => {
+    isCut = false;
+  };
+};
 const byId = async (id: string) => (await list()).find((x) => x.id === id);
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -175,6 +188,205 @@ describe('single deletes are undoable', () => {
     expect(await getUndoOffers().undo()).toBe(true);
     expect((await byId(A))?.body.text).toBe('a');
     expect((await byId(B))?.reference.interval?.start.v).toBe((600_000 / 1_000_000) * 24000);
+  });
+
+  it('blade: Undo removes the right half and gives the left one its interval back', async () => {
+    server.use(...makeHandlers(seed()));
+    const before = await contents();
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    useTransportStore.getState().setPlayhead(200_000);
+    expect(
+      (await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' })).success,
+    ).toBe(true);
+    expect(await list()).toHaveLength(4);
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await contents()).toEqual(before);
+  });
+
+  it('blade: one whose right half is refused offers to give the left one its interval back', async () => {
+    server.use(...makeHandlers(seed()));
+    const before = await contents();
+    server.use(http.post('/api/annotations', () => new HttpResponse('no', { status: 500 })));
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    useTransportStore.getState().setPlayhead(200_000);
+    const out = await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
+    expect(out.success).toBe(false);
+    expect(await contents()).not.toEqual(before);
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await contents()).toEqual(before);
+  });
+
+  it('blade: Undo finds the right half when the list does not hold it, or its answer was lost', async () => {
+    for (const isLost of [false, true]) {
+      server.use(...makeHandlers(seed()));
+      const before = await contents();
+      const { annotationsProvider } = await import('@/store/factories');
+      const real = annotationsProvider.create.bind(annotationsProvider);
+      const spy = vi.spyOn(annotationsProvider, 'create').mockImplementation(async (data) => {
+        const made = await real(data);
+        if (isLost) throw new Error('the answer was lost');
+        return made;
+      });
+      useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+      useTransportStore.getState().setPlayhead(200_000);
+      const out = await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
+      spy.mockRestore();
+      expect(out.success).toBe(!isLost);
+      expect(await list()).toHaveLength(4);
+      const showAll = cutList();
+      expect(await getUndoOffers().undo()).toBe(true);
+      showAll();
+      expect(await contents()).toEqual(before);
+    }
+  });
+
+  it('blade: an Undo that fails half-way can be tried again', async () => {
+    server.use(...makeHandlers(seed()));
+    const before = await contents();
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    useTransportStore.getState().setPlayhead(200_000);
+    await registry.execute('lacing.timeline.blade', { id: A }, { source: 'test' });
+    server.use(
+      http.patch('/api/annotations/:id', () => new HttpResponse('no', { status: 500 }), {
+        once: true,
+      }),
+    );
+    expect(await getUndoOffers().undo()).toBe(false);
+    expect((await list()).map((x) => x.id)).toEqual([A, B, C]);
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await contents()).toEqual(before);
+  });
+
+  it.each([0.4, 0, null])('accept: Undo restores the confidence it had: %s', async (confidence) => {
+    const { tiers } = seed();
+    server.use(
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence }],
+        tiers,
+      }),
+    );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    expect((await byId(A))?.confidence).toBe(1);
+    // An edit made since stays.
+    await registry.execute(
+      'lacing.annotations.update',
+      { id: A, patch: { body: { text: 'edited' } } },
+      { source: 'test' },
+    );
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect((await byId(A))?.confidence).toBe(confidence);
+    expect((await byId(A))?.body.text).toBe('edited');
+  });
+
+  it('accept: the Undo of one that had no confidence keeps the record when it fails half-way', async () => {
+    const { tiers } = seed();
+    server.use(
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: null }],
+        tiers,
+      }),
+    );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    server.use(
+      http.post('/api/annotations', () => new HttpResponse('no', { status: 500 }), { once: true }),
+    );
+    expect(await getUndoOffers().undo()).toBe(false);
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await byId(A)).toMatchObject({ confidence: null, body: { text: 'a' } });
+  });
+
+  it('accept: what was edited after an Undo that failed, or that the palette did, stays', async () => {
+    const { tiers } = seed();
+    const edit = (patch: object) =>
+      registry.execute('lacing.annotations.update', { id: A, patch }, { source: 'test' });
+    const start = async () => {
+      server.use(
+        ...makeHandlers({
+          annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: null }],
+          tiers,
+        }),
+      );
+      useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+      await registry.execute('lacing.annotations.acceptAi', { id: A }, { source: 'test' });
+    };
+    await start();
+    server.use(
+      http.delete('/api/annotations/:id', () => new HttpResponse('no', { status: 500 }), {
+        once: true,
+      }),
+    );
+    expect(await getUndoOffers().undo()).toBe(false);
+    await edit({ body: { text: 'edited' } });
+    expect(await getUndoOffers().undo()).toBe(true);
+    expect(await byId(A)).toMatchObject({ confidence: null, body: { text: 'edited' } });
+
+    await start();
+    const toast = getUndoOffers();
+    await registry.execute('lacing.history.undo', undefined, { source: 'test' });
+    await edit({ confidence: 0.7, body: { text: 'edited' } });
+    await toast.undo();
+    expect(await byId(A)).toMatchObject({ confidence: 0.7, body: { text: 'edited' } });
+  });
+
+  it('accept: two Undos at once take back one action, and the older one can still be taken back', async () => {
+    const { tiers } = seed();
+    const annotations = [A, B].map((id) => ({
+      ...ann(id, 'words', 0, 500_000, 'a'),
+      confidence: 0.4,
+    }));
+    server.use(...makeHandlers({ annotations, tiers }));
+    const undo = () => registry.execute('lacing.history.undo', undefined, { source: 'test' });
+    for (const id of [A, B]) {
+      useUiStore.getState().setSelection({ kind: 'annotation', id });
+      await registry.execute('lacing.annotations.acceptAi', { id }, { source: 'test' });
+    }
+    await Promise.all([undo(), undo()]);
+    expect([(await byId(A))?.confidence, (await byId(B))?.confidence]).toEqual([1, 0.4]);
+    expect((await undo()).success).toBe(true);
+    expect((await byId(A))?.confidence).toBe(0.4);
+  });
+
+  it.each([0.4, null])(
+    'accept: one that was deleted elsewhere does not keep older actions from being taken back: %s',
+    async (confidence) => {
+      const { tiers } = seed();
+      const annotations = [
+        { ...ann(A, 'words', 0, 500_000, 'a'), confidence: 0.4 },
+        { ...ann(B, 'words', 0, 500_000, 'b'), confidence },
+      ];
+      server.use(...makeHandlers({ annotations, tiers }));
+      for (const id of [A, B]) {
+        useUiStore.getState().setSelection({ kind: 'annotation', id });
+        await registry.execute('lacing.annotations.acceptAi', { id }, { source: 'test' });
+      }
+      const { annotationsProvider } = await import('@/store/factories');
+      await annotationsProvider.delete(B);
+      const undo = () => registry.execute('lacing.history.undo', undefined, { source: 'test' });
+      await undo();
+      expect(await byId(B)).toBeUndefined();
+      expect((await undo()).success).toBe(true);
+      expect((await byId(A))?.confidence).toBe(0.4);
+    },
+  );
+
+  it('accept: one accepted already offers no Undo', async () => {
+    const { tiers } = seed();
+    server.use(
+      ...makeHandlers({
+        annotations: [{ ...ann(A, 'words', 0, 500_000, 'a'), confidence: 1 }],
+        tiers,
+      }),
+    );
+    useUiStore.getState().setSelection({ kind: 'annotation', id: A });
+    const out = await registry.execute(
+      'lacing.annotations.acceptAi',
+      { id: A },
+      { source: 'test' },
+    );
+    expect(out.success).toBe(true);
+    expect(getUndoOffers().current()).toBeFalsy();
   });
 
   it('lift and tier delete offer Undo instead of deleting for good', async () => {
