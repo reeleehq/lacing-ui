@@ -100,6 +100,8 @@ export function createLacingRestProvider<T extends Record<string, unknown>>(
   const root = `${baseUrl}${resource}`;
   const etagCache = new Map<string, string>();
   etagCaches.add(etagCache);
+  // Updates finished per id: a read that started before one must not bring the older ETag back.
+  const updates = new Map<string, number>();
 
   // Resolve fetch at call time so test runners that patch globalThis.fetch
   // (notably MSW v2 in node mode) are honored even when the provider is
@@ -129,10 +131,11 @@ export function createLacingRestProvider<T extends Record<string, unknown>>(
     },
 
     async getOne(id: string): Promise<T> {
+      const updatesBefore = updates.get(id);
       const response = await fetchFn(`${root}/${encodeURIComponent(id)}`);
       const item = (await jsonOrThrow(response)) as T;
       const etag = response.headers.get('ETag');
-      if (etag) etagCache.set(id, etag);
+      if (etag && updates.get(id) === updatesBefore) etagCache.set(id, etag);
       return item;
     },
 
@@ -167,6 +170,7 @@ export function createLacingRestProvider<T extends Record<string, unknown>>(
       // A stale tag (an edit made elsewhere): forget it, so the next try reads the current one.
       if (response.status === 412) etagCache.delete(id);
       const updated = (await jsonOrThrow(response)) as T;
+      updates.set(id, (updates.get(id) ?? 0) + 1);
       const newEtag = response.headers.get('ETag');
       if (newEtag) etagCache.set(id, newEtag);
       return updated;
