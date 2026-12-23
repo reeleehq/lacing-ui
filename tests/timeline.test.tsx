@@ -120,17 +120,22 @@ describe('dragging on the timeline', () => {
   }
 
   async function gesture(item: HTMLElement, fromX: number, dx: number) {
-    const at = (clientX: number) => ({ clientX, clientY: 20, isPrimary: true, button: 0, pointerId: 1 });
-    fireEvent.pointerDown(item, at(fromX));
+    // jsdom has no PointerEvent, and testing-library's stand-in drops the coordinates.
+    const pointer = (type: string, clientX: number) =>
+      Object.assign(
+        new MouseEvent(type, { clientX, clientY: 20, button: 0, bubbles: true, cancelable: true }),
+        { isPrimary: true, pointerId: 1 },
+      );
+    fireEvent(item, pointer('pointerdown', fromX));
     // Two moves: the first only starts the drag, the second is measured from there.
     for (const x of [fromX + dx / 2, fromX + dx]) {
       await act(async () => {
-        fireEvent.pointerMove(document, at(x));
+        fireEvent(document, pointer('pointermove', x));
         await new Promise((done) => setTimeout(done, 20));
       });
     }
     await act(async () => {
-      fireEvent.pointerUp(document, at(fromX + dx));
+      fireEvent(document, pointer('pointerup', fromX + dx));
     });
   }
 
