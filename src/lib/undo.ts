@@ -116,6 +116,12 @@ export async function recreate(records: readonly Annotation[]): Promise<void> {
   }
 }
 
+/** Delete an annotation an action made; one that is gone already is skipped. */
+export async function removeMade(id: string): Promise<void> {
+  const { data } = await annotationsProvider.getList({});
+  if (data.some((a) => a.id === id)) await annotationsProvider.delete(id);
+}
+
 /** Write fields back as they were, per annotation. */
 export async function restoreFields(
   before: readonly { id: string; patch: Partial<Annotation> }[],
