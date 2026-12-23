@@ -8,41 +8,22 @@
 import { registry } from '@/commands';
 import { type Tier, tierCollection } from '@/domain/collections';
 import { cn } from '@/lib/utils';
-import { tiersProvider } from '@/store/factories';
 import { useUiStore } from '@/stores/ui';
 import { toColumnDefs } from '@zodal/ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
-export function TierList() {
-  const [tiers, setTiers] = useState<Tier[]>([]);
-  const [error, setError] = useState<string | null>(null);
+export function TierList({ tiers }: { tiers: readonly Tier[] }) {
   const selection = useUiStore((s) => s.selection);
 
   // Surface field order is schema-driven — labels come from
   // toColumnDefs(tierCollection). We display "name" + "stereotype" + "parent".
   const visibleFields = useMemo(() => toColumnDefs(tierCollection).map((c) => c.id), []);
 
-  useEffect(() => {
-    let cancelled = false;
-    tiersProvider
-      .getList({})
-      .then((r) => {
-        if (!cancelled) setTiers(r.data);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   return (
     <aside className="rounded-lg border p-3 flex flex-col gap-2" aria-label="Tier list">
       <h2 className="text-xs font-medium uppercase text-muted-foreground">
         Tiers ({tiers.length})
       </h2>
-      {error && <p className="text-xs text-destructive">error: {error}</p>}
       {tiers.length === 0 ? (
         <p className="text-xs text-muted-foreground">No tiers yet.</p>
       ) : (

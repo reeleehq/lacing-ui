@@ -51,7 +51,10 @@ const HISTORY_MAX = 20;
 
 const nativeConfirm = async (label: string) => window.confirm(`${label}?`);
 
-/** Run an edit the safe way: confirm first or act and offer Undo, never both. */
+/**
+ * Run an edit the safe way: confirm first or act and offer Undo, never both. The command it runs in
+ * has the data read again; its Undo, which may be pressed long after, does that itself.
+ */
 export async function undoable<D>({
   context,
   extra,
@@ -71,8 +74,6 @@ export async function undoable<D>({
     await run(done);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
-  } finally {
-    useUiStore.getState().bumpData();
   }
   if (isEmpty(done)) return { ok: false, error: error ?? 'Nothing to do.' };
   const entry: HistoryEntry = {

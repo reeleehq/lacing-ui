@@ -15,6 +15,7 @@ import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
 import { deleteWithUndo } from './annotations';
 import { deletePicked } from './bulk';
+import { WRITES } from './registry';
 
 // --- helpers --------------------------------------------------------------
 
@@ -47,6 +48,7 @@ export const bladeCmd = defineCommand({
   id: 'lacing.timeline.blade',
   label: 'Blade at playhead',
   category: 'Timeline',
+  tags: [WRITES],
   description:
     'Split the selected annotation at the current playhead into two pieces. The right half is created as a new annotation that copies tier, body, and provenance.',
   schema: z.object({ id: z.guid() }),
@@ -82,6 +84,7 @@ export const liftCmd = defineCommand({
   id: 'lacing.timeline.lift',
   label: 'Lift (delete, keep gap)',
   category: 'Timeline',
+  tags: [WRITES],
   description: 'Delete the selected annotation. Other annotations on the same tier do not move.',
   schema: z.object({ id: z.guid() }),
   keybinding: { key: 'Delete' },
@@ -98,6 +101,7 @@ export const rippleCmd = defineCommand({
   id: 'lacing.timeline.ripple',
   label: 'Ripple delete (close gap)',
   category: 'Timeline',
+  tags: [WRITES],
   description:
     'Delete the selected annotation and shift every later annotation on the same tier earlier by the deleted duration.',
   schema: z.object({ id: z.guid() }),

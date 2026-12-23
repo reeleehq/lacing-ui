@@ -16,7 +16,7 @@ interface UiState {
   picked: string[];
   /** The last annotation toggled: a Shift-click picks from here. */
   anchor: string | null;
-  /** Bumped after a mutation outside App's own handlers, so the lists are read again. */
+  /** Bumped after every write, so that what is on screen is read again. */
   dataVersion: number;
   /** Toggle one annotation in the multi-selection, or (`range`) add every one from the anchor to it in `order`. */
   pick: (id: string, range?: { order: readonly string[] }) => void;

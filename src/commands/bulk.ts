@@ -13,6 +13,7 @@ import { annotationsProvider } from '@/store/factories';
 import { useUiStore } from '@/stores/ui';
 import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
+import { WRITES } from './registry';
 
 /** The picked annotations as the server has them now (one that is gone is left out). */
 async function pickedRecords(): Promise<Annotation[]> {
@@ -47,6 +48,7 @@ export const deletePickedCmd = defineCommand({
   id: 'lacing.selection.delete',
   label: 'Delete selected annotations',
   category: 'Selection',
+  tags: [WRITES],
   description:
     'Delete every selected annotation (lift: other annotations do not move). One Undo brings them all back.',
   when: 'picked.length > 0',
@@ -57,6 +59,7 @@ export const movePickedToTierCmd = defineCommand({
   id: 'lacing.selection.moveToTier',
   label: 'Move selected annotations to a tier',
   category: 'Selection',
+  tags: [WRITES],
   schema: z.object({ tier: z.string().min(1) }),
   when: 'picked.length > 0',
   execute: async ({ tier }) => {

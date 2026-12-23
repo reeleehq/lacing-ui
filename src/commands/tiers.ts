@@ -6,11 +6,13 @@ import { undoable } from '@/lib/undo';
 import { tiersProvider } from '@/store/factories';
 import { defineCommand } from 'command-wrapex';
 import { z } from 'zod';
+import { WRITES } from './registry';
 
 export const createTierCmd = defineCommand({
   id: 'lacing.tiers.create',
   label: 'Create tier',
   category: 'Tiers',
+  tags: [WRITES],
   description: 'Add a new annotation tier (with optional ELAN stereotype).',
   schema: tierSchema,
   execute: async (params) => {
@@ -23,6 +25,7 @@ export const renameTierCmd = defineCommand({
   id: 'lacing.tiers.rename',
   label: 'Rename tier',
   category: 'Tiers',
+  tags: [WRITES],
   description: 'Rename a tier. Renames cascade to all annotations on this tier.',
   schema: z.object({ name: z.string(), newName: z.string() }),
   when: 'selection.kind === "tier"',
@@ -39,6 +42,7 @@ export const deleteTierCmd = defineCommand({
   id: 'lacing.tiers.delete',
   label: 'Delete tier',
   category: 'Tiers',
+  tags: [WRITES],
   description:
     'Remove a tier nothing uses. The server refuses one that still holds annotations or child tiers.',
   schema: z.object({ name: z.string() }),

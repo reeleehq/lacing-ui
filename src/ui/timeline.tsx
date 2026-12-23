@@ -538,9 +538,7 @@ function commitInterval(
         { id, patch: { reference: { ...reference, interval } } },
         { source: 'timeline' },
       );
-      if (!result.success) return result.message ?? 'the update failed';
-      useUiStore.getState().bumpData();
-      return null;
+      return result.success ? null : (result.message ?? 'the update failed');
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }

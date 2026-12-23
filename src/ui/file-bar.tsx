@@ -25,11 +25,7 @@ const FORMATS: { value: AdapterFormat; label: string; ext: string; mime: string 
   { value: 'otio', label: 'OpenTimelineIO', ext: 'otio', mime: 'application/json' },
 ];
 
-interface FileBarProps {
-  onAfterImport?: () => void;
-}
-
-export function FileBar({ onAfterImport }: FileBarProps) {
+export function FileBar() {
   const [format, setFormat] = useState<AdapterFormat>('annot');
   const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<'idle' | 'import' | 'export'>('idle');
@@ -50,7 +46,6 @@ export function FileBar({ onAfterImport }: FileBarProps) {
         { source: 'file-bar' },
       );
       if (!result.success) throw new Error(result.message ?? 'import failed');
-      onAfterImport?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

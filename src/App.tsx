@@ -4,7 +4,7 @@ import type { Annotation } from '@/domain/envelope';
 import { useAwareness } from '@/hooks/useAwareness';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { annotationsProvider, tiersProvider } from '@/store/factories';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 // Initialize theme as a side effect of the module load so the first paint
 // already has the right `dark` class on <html>.
 import '@/stores/theme';
@@ -61,6 +61,7 @@ function App() {
   const picked = useUiStore((s) => s.picked);
   const pick = useUiStore((s) => s.pick);
   const dataVersion = useUiStore((s) => s.dataVersion);
+  const bumpData = useUiStore((s) => s.bumpData);
 
   useKeyboardShortcuts();
 
@@ -73,25 +74,26 @@ function App() {
     enabled: awarenessEnabled,
   });
 
-  const refresh = useCallback(async () => {
-    try {
-      const [annResult, tierResult] = await Promise.all([
-        annotationsProvider.getList({}),
-        tiersProvider.getList({}),
-      ]);
-      setItems(annResult.data);
-      setTiers(tierResult.data);
-      setLastListSize(annResult.data.length);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [setLastListSize]);
-
-  // Read again after any mutation a command made (dataVersion), not only after App's own buttons.
+  // Read at the start and again whenever something wrote (dataVersion). A read that a newer one
+  // overtook is dropped, or the older list could end up on screen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: dataVersion is the trigger.
   useEffect(() => {
-    void refresh();
-  }, [refresh, dataVersion]);
+    let overtaken = false;
+    Promise.all([annotationsProvider.getList({}), tiersProvider.getList({})])
+      .then(([annResult, tierResult]) => {
+        if (overtaken) return;
+        setItems(annResult.data);
+        setTiers(tierResult.data);
+        setLastListSize(annResult.data.length);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (!overtaken) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      overtaken = true;
+    };
+  }, [dataVersion, setLastListSize]);
 
   // Create on the tier in focus (a selected tier, or the selected annotation's), else the first
   // one; a server holds no annotation on a tier it lacks, so with none there is nothing to create on.
@@ -106,7 +108,6 @@ function App() {
       await registry.execute('lacing.annotations.create', exampleAnnotation(text, createTier), {
         source: 'ui',
       });
-      await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -122,7 +123,7 @@ function App() {
           </p>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
-          <FileBar onAfterImport={() => void refresh()} />
+          <FileBar />
           <ThemePicker />
           <Button size="sm" variant="outline" onClick={togglePalette}>
             ⌘K Commands
@@ -140,7 +141,7 @@ function App() {
       <Timeline annotations={items} tiers={tiers} remote={remote} />
 
       <div className="grid grid-cols-1 lg:grid-cols-[200px_1fr_360px] gap-4">
-        <TierList />
+        <TierList tiers={tiers} />
 
         <section className="rounded-lg border p-4 flex flex-col gap-3">
           <h2 className="text-sm font-medium">Annotations ({items.length})</h2>
@@ -193,7 +194,7 @@ function App() {
             >
               Create
             </Button>
-            <Button size="sm" variant="outline" onClick={refresh}>
+            <Button size="sm" variant="outline" onClick={bumpData}>
               Refresh
             </Button>
           </div>

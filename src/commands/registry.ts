@@ -1,7 +1,9 @@
 // Single command registry per app instance.
 //
-// Default middleware = error boundary + logging + validation. Telemetry will
-// be a separate middleware once OpenTelemetry is wired (Phase 5).
+// Default middleware = error boundary + logging + validation. Innermost, so
+// that a call the validation refuses costs nothing, one more has the app read
+// its data again after a command tagged `WRITES`. Telemetry will be a separate
+// middleware once OpenTelemetry is wired (Phase 5).
 //
 // `evaluateWhen` reads boolean flags out of a tiny app-context object that the
 // `contextProvider` rebuilds on every execute() — so when-clauses always see
@@ -9,7 +11,12 @@
 
 import { useUiStore } from '@/stores/ui';
 import { createDefaultMiddleware, createRegistry } from 'command-wrapex';
-import type { CommandContext, CommandRegistry, WhenClauseEvaluator } from 'command-wrapex';
+import type {
+  CommandContext,
+  CommandMiddleware,
+  CommandRegistry,
+  WhenClauseEvaluator,
+} from 'command-wrapex';
 
 interface AppWhenContext {
   selection: 'none' | 'annotation' | 'tier';
@@ -53,8 +60,20 @@ const contextProvider = (): Partial<CommandContext> => ({
   ui: useUiStore.getState(),
 });
 
+/** The tag of a command that writes annotations or tiers. */
+export const WRITES = 'writes';
+
+/** Have everything on screen read again after a write; one that failed may have done a part of it. */
+const refreshAfterWrites: CommandMiddleware = async (command, _params, _context, next) => {
+  try {
+    return await next();
+  } finally {
+    if (command.tags?.includes(WRITES)) useUiStore.getState().bumpData();
+  }
+};
+
 export const registry: CommandRegistry = createRegistry({
-  middleware: createDefaultMiddleware(),
+  middleware: [...createDefaultMiddleware(), refreshAfterWrites],
   evaluateWhen,
   contextProvider,
 });
